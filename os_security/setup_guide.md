@@ -11,6 +11,7 @@ sudo apt install -y python3-pip python3-venv portaudio19-dev python3-pyaudio
 Run these commands to create and activate the virtual environment:
 
 python3 -m venv venv
+
 source venv/bin/activate
 
 ## 3. Install Project Requirements
