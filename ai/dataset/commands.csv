@@ -1,1 +1,22 @@
-
+text,intent
+open chrome,OPEN_APPLICATION
+launch chrome,OPEN_APPLICATION
+start google chrome,OPEN_APPLICATION
+open firefox,OPEN_APPLICATION
+open browser,OPEN_APPLICATION
+close chrome,CLOSE_APPLICATION
+quit chrome,CLOSE_APPLICATION
+open documents,OPEN_FOLDER
+open downloads,OPEN_FOLDER
+set volume to 50,VOLUME_SET
+volume up,VOLUME_UP
+volume down,VOLUME_DOWN
+mute,VOLUME_MUTE
+create a folder named demo,CREATE_FOLDER
+make a folder called test,CREATE_FOLDER
+create a file named test.txt,CREATE_FILE
+what time is it,SYSTEM_TIME
+list files in downloads,LIST_FILES
+shutdown computer,SHUTDOWN
+restart computer,RESTART
+Gibrish,UNKNOWN
