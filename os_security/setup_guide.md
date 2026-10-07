@@ -4,6 +4,7 @@
 Run the following commands in your Ubuntu terminal:
 
 sudo apt update
+
 sudo apt install -y python3-pip python3-venv portaudio19-dev python3-pyaudio
 
 ## 2. Virtual Environment Setup
