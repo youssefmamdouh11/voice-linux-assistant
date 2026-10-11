@@ -14,6 +14,8 @@
     "move_file":     { "template": ["mv", "{src}", "{dst}"], "confirm": true },
     "delete_file":   { "template": ["rm", "{path}"], "confirm": true },
     "show_time":     { "template": ["date"], "confirm": false },
+    "volume_up":   { "template": ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"] },
+    "volume_down": { "template": ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-10%"] },
     "disk_usage":    { "template": ["df", "-h"], "confirm": false },
     "memory_usage":  { "template": ["free", "-h"], "confirm": false },
     "screenshot":    { "template": ["gnome-screenshot"], "confirm": false },
