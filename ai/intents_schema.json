@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VoiceCommandSchema",
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string"
+    },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "open_app",
+        "close_app",
+        "create_folder",
+        "delete_file",
+        "adjust_volume",
+        "adjust_brightness",
+        "system_control",
+        "take_screenshot",
+        "check_system_status",
+        "unknown"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "entities": {
+      "type": "object",
+      "properties": {
+        "app_name": { "type": ["string", "null"] },
+        "folder_name": { "type": ["string", "null"] },
+        "file_name": { "type": ["string", "null"] },
+        "path": { "type": ["string", "null"] },
+        "action": { "type": ["string", "null"] },
+        "value": { "type": ["integer", "null"] },
+        "target": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "executed", "blocked_security", "failed"]
+    },
+    "error_message": {
+      "type": ["string", "null"]
+    }
+  },
+  "required": ["text", "intent", "confidence", "entities"]
+}
