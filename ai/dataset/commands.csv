@@ -1,22 +1,542 @@
 text,intent
-open chrome,OPEN_APPLICATION
-launch chrome,OPEN_APPLICATION
-start google chrome,OPEN_APPLICATION
-open firefox,OPEN_APPLICATION
-open browser,OPEN_APPLICATION
-close chrome,CLOSE_APPLICATION
-quit chrome,CLOSE_APPLICATION
-open documents,OPEN_FOLDER
-open downloads,OPEN_FOLDER
-set volume to 50,VOLUME_SET
-volume up,VOLUME_UP
-volume down,VOLUME_DOWN
-mute,VOLUME_MUTE
-create a folder named demo,CREATE_FOLDER
-make a folder called test,CREATE_FOLDER
-create a file named test.txt,CREATE_FILE
-what time is it,SYSTEM_TIME
-list files in downloads,LIST_FILES
-shutdown computer,SHUTDOWN
-restart computer,RESTART
-Gibrish,UNKNOWN
+open firefox,open_app
+open gedit,open_app
+open terminal,open_app
+open nautilus,open_app
+open calculator,open_app
+open vlc,open_app
+launch firefox,open_app
+launch gedit,open_app
+launch terminal,open_app
+launch nautilus,open_app
+launch calculator,open_app
+launch vlc,open_app
+start firefox,open_app
+start gedit,open_app
+start terminal,open_app
+start nautilus,open_app
+start calculator,open_app
+start vlc,open_app
+run firefox,open_app
+run gedit,open_app
+run terminal,open_app
+run nautilus,open_app
+run calculator,open_app
+run vlc,open_app
+please open firefox,open_app
+please open gedit,open_app
+please open terminal,open_app
+please open nautilus,open_app
+please open calculator,open_app
+please open vlc,open_app
+list files,list_files
+show files,list_files
+display files,list_files
+list directory contents,list_files
+show files in home,list_files
+list files variety 6,list_files
+list files variety 7,list_files
+list files variety 8,list_files
+list files variety 9,list_files
+list files variety 10,list_files
+list files variety 11,list_files
+list files variety 12,list_files
+list files variety 13,list_files
+list files variety 14,list_files
+list files variety 15,list_files
+list files variety 16,list_files
+list files variety 17,list_files
+list files variety 18,list_files
+list files variety 19,list_files
+list files variety 20,list_files
+list files variety 21,list_files
+list files variety 22,list_files
+list files variety 23,list_files
+list files variety 24,list_files
+list files variety 25,list_files
+list files variety 26,list_files
+list files variety 27,list_files
+list files variety 28,list_files
+list files variety 29,list_files
+list files variety 30,list_files
+current dir,current_dir
+where am i,current_dir
+show current directory,current_dir
+what is my path,current_dir
+pwd,current_dir
+current directory variety 6,current_dir
+current directory variety 7,current_dir
+current directory variety 8,current_dir
+current directory variety 9,current_dir
+current directory variety 10,current_dir
+current directory variety 11,current_dir
+current directory variety 12,current_dir
+current directory variety 13,current_dir
+current directory variety 14,current_dir
+current directory variety 15,current_dir
+current directory variety 16,current_dir
+current directory variety 17,current_dir
+current directory variety 18,current_dir
+current directory variety 19,current_dir
+current directory variety 20,current_dir
+current directory variety 21,current_dir
+current directory variety 22,current_dir
+current directory variety 23,current_dir
+current directory variety 24,current_dir
+current directory variety 25,current_dir
+current directory variety 26,current_dir
+current directory variety 27,current_dir
+current directory variety 28,current_dir
+current directory variety 29,current_dir
+current directory variety 30,current_dir
+open folder documents,open_folder
+open folder downloads,open_folder
+open folder desktop,open_folder
+open folder pictures,open_folder
+open folder music,open_folder
+open folder documents,open_folder
+open folder downloads,open_folder
+open folder desktop,open_folder
+open folder pictures,open_folder
+open folder music,open_folder
+browse documents,open_folder
+browse downloads,open_folder
+browse desktop,open_folder
+browse pictures,open_folder
+browse music,open_folder
+browse documents,open_folder
+browse downloads,open_folder
+browse desktop,open_folder
+browse pictures,open_folder
+browse music,open_folder
+access documents,open_folder
+access downloads,open_folder
+access desktop,open_folder
+access pictures,open_folder
+access music,open_folder
+access documents,open_folder
+access downloads,open_folder
+access desktop,open_folder
+access pictures,open_folder
+access music,open_folder
+create a folder,create_folder
+make a folder,create_folder
+new folder,create_folder
+create directory,create_folder
+make directory,create_folder
+create folder test6,create_folder
+create folder test7,create_folder
+create folder test8,create_folder
+create folder test9,create_folder
+create folder test10,create_folder
+create folder test11,create_folder
+create folder test12,create_folder
+create folder test13,create_folder
+create folder test14,create_folder
+create folder test15,create_folder
+create folder test16,create_folder
+create folder test17,create_folder
+create folder test18,create_folder
+create folder test19,create_folder
+create folder test20,create_folder
+create folder test21,create_folder
+create folder test22,create_folder
+create folder test23,create_folder
+create folder test24,create_folder
+create folder test25,create_folder
+create folder test26,create_folder
+create folder test27,create_folder
+create folder test28,create_folder
+create folder test29,create_folder
+create folder test30,create_folder
+create a file,create_file
+make a file,create_file
+new file,create_file
+create text file,create_file
+touch file,create_file
+create file test6.txt,create_file
+create file test7.txt,create_file
+create file test8.txt,create_file
+create file test9.txt,create_file
+create file test10.txt,create_file
+create file test11.txt,create_file
+create file test12.txt,create_file
+create file test13.txt,create_file
+create file test14.txt,create_file
+create file test15.txt,create_file
+create file test16.txt,create_file
+create file test17.txt,create_file
+create file test18.txt,create_file
+create file test19.txt,create_file
+create file test20.txt,create_file
+create file test21.txt,create_file
+create file test22.txt,create_file
+create file test23.txt,create_file
+create file test24.txt,create_file
+create file test25.txt,create_file
+create file test26.txt,create_file
+create file test27.txt,create_file
+create file test28.txt,create_file
+create file test29.txt,create_file
+create file test30.txt,create_file
+copy file,copy_file
+duplicate file,copy_file
+copy document,copy_file
+copy item,copy_file
+make a copy,copy_file
+copy file 6,copy_file
+copy file 7,copy_file
+copy file 8,copy_file
+copy file 9,copy_file
+copy file 10,copy_file
+copy file 11,copy_file
+copy file 12,copy_file
+copy file 13,copy_file
+copy file 14,copy_file
+copy file 15,copy_file
+copy file 16,copy_file
+copy file 17,copy_file
+copy file 18,copy_file
+copy file 19,copy_file
+copy file 20,copy_file
+copy file 21,copy_file
+copy file 22,copy_file
+copy file 23,copy_file
+copy file 24,copy_file
+copy file 25,copy_file
+copy file 26,copy_file
+copy file 27,copy_file
+copy file 28,copy_file
+copy file 29,copy_file
+copy file 30,copy_file
+move file,move_file
+relocate file,move_file
+transfer file,move_file
+shift file,move_file
+move item,move_file
+move file 6,move_file
+move file 7,move_file
+move file 8,move_file
+move file 9,move_file
+move file 10,move_file
+move file 11,move_file
+move file 12,move_file
+move file 13,move_file
+move file 14,move_file
+move file 15,move_file
+move file 16,move_file
+move file 17,move_file
+move file 18,move_file
+move file 19,move_file
+move file 20,move_file
+move file 21,move_file
+move file 22,move_file
+move file 23,move_file
+move file 24,move_file
+move file 25,move_file
+move file 26,move_file
+move file 27,move_file
+move file 28,move_file
+move file 29,move_file
+move file 30,move_file
+delete file,delete_file
+remove file,delete_file
+erase file,delete_file
+delete document,delete_file
+remove item,delete_file
+delete file 6,delete_file
+delete file 7,delete_file
+delete file 8,delete_file
+delete file 9,delete_file
+delete file 10,delete_file
+delete file 11,delete_file
+delete file 12,delete_file
+delete file 13,delete_file
+delete file 14,delete_file
+delete file 15,delete_file
+delete file 16,delete_file
+delete file 17,delete_file
+delete file 18,delete_file
+delete file 19,delete_file
+delete file 20,delete_file
+delete file 21,delete_file
+delete file 22,delete_file
+delete file 23,delete_file
+delete file 24,delete_file
+delete file 25,delete_file
+delete file 26,delete_file
+delete file 27,delete_file
+delete file 28,delete_file
+delete file 29,delete_file
+delete file 30,delete_file
+what time is it,show_time
+tell me the time,show_time
+current time,show_time
+what is the time,show_time
+give me the time,show_time
+time variation 6,show_time
+time variation 7,show_time
+time variation 8,show_time
+time variation 9,show_time
+time variation 10,show_time
+time variation 11,show_time
+time variation 12,show_time
+time variation 13,show_time
+time variation 14,show_time
+time variation 15,show_time
+time variation 16,show_time
+time variation 17,show_time
+time variation 18,show_time
+time variation 19,show_time
+time variation 20,show_time
+time variation 21,show_time
+time variation 22,show_time
+time variation 23,show_time
+time variation 24,show_time
+time variation 25,show_time
+time variation 26,show_time
+time variation 27,show_time
+time variation 28,show_time
+time variation 29,show_time
+time variation 30,show_time
+volume up,volume_up
+increase volume,volume_up
+raise volume,volume_up
+turn up volume,volume_up
+audio up,volume_up
+volume up variation 6,volume_up
+volume up variation 7,volume_up
+volume up variation 8,volume_up
+volume up variation 9,volume_up
+volume up variation 10,volume_up
+volume up variation 11,volume_up
+volume up variation 12,volume_up
+volume up variation 13,volume_up
+volume up variation 14,volume_up
+volume up variation 15,volume_up
+volume up variation 16,volume_up
+volume up variation 17,volume_up
+volume up variation 18,volume_up
+volume up variation 19,volume_up
+volume up variation 20,volume_up
+volume up variation 21,volume_up
+volume up variation 22,volume_up
+volume up variation 23,volume_up
+volume up variation 24,volume_up
+volume up variation 25,volume_up
+volume up variation 26,volume_up
+volume up variation 27,volume_up
+volume up variation 28,volume_up
+volume up variation 29,volume_up
+volume up variation 30,volume_up
+volume down,volume_down
+decrease volume,volume_down
+lower volume,volume_down
+turn down volume,volume_down
+audio down,volume_down
+volume down variation 6,volume_down
+volume down variation 7,volume_down
+volume down variation 8,volume_down
+volume down variation 9,volume_down
+volume down variation 10,volume_down
+volume down variation 11,volume_down
+volume down variation 12,volume_down
+volume down variation 13,volume_down
+volume down variation 14,volume_down
+volume down variation 15,volume_down
+volume down variation 16,volume_down
+volume down variation 17,volume_down
+volume down variation 18,volume_down
+volume down variation 19,volume_down
+volume down variation 20,volume_down
+volume down variation 21,volume_down
+volume down variation 22,volume_down
+volume down variation 23,volume_down
+volume down variation 24,volume_down
+volume down variation 25,volume_down
+volume down variation 26,volume_down
+volume down variation 27,volume_down
+volume down variation 28,volume_down
+volume down variation 29,volume_down
+volume down variation 30,volume_down
+disk space,disk_usage
+check disk,disk_usage
+disk usage,disk_usage
+free disk space,disk_usage
+storage status,disk_usage
+disk usage variation 6,disk_usage
+disk usage variation 7,disk_usage
+disk usage variation 8,disk_usage
+disk usage variation 9,disk_usage
+disk usage variation 10,disk_usage
+disk usage variation 11,disk_usage
+disk usage variation 12,disk_usage
+disk usage variation 13,disk_usage
+disk usage variation 14,disk_usage
+disk usage variation 15,disk_usage
+disk usage variation 16,disk_usage
+disk usage variation 17,disk_usage
+disk usage variation 18,disk_usage
+disk usage variation 19,disk_usage
+disk usage variation 20,disk_usage
+disk usage variation 21,disk_usage
+disk usage variation 22,disk_usage
+disk usage variation 23,disk_usage
+disk usage variation 24,disk_usage
+disk usage variation 25,disk_usage
+disk usage variation 26,disk_usage
+disk usage variation 27,disk_usage
+disk usage variation 28,disk_usage
+disk usage variation 29,disk_usage
+disk usage variation 30,disk_usage
+ram usage,memory_usage
+check memory,memory_usage
+memory status,memory_usage
+available ram,memory_usage
+system memory,memory_usage
+memory usage variation 6,memory_usage
+memory usage variation 7,memory_usage
+memory usage variation 8,memory_usage
+memory usage variation 9,memory_usage
+memory usage variation 10,memory_usage
+memory usage variation 11,memory_usage
+memory usage variation 12,memory_usage
+memory usage variation 13,memory_usage
+memory usage variation 14,memory_usage
+memory usage variation 15,memory_usage
+memory usage variation 16,memory_usage
+memory usage variation 17,memory_usage
+memory usage variation 18,memory_usage
+memory usage variation 19,memory_usage
+memory usage variation 20,memory_usage
+memory usage variation 21,memory_usage
+memory usage variation 22,memory_usage
+memory usage variation 23,memory_usage
+memory usage variation 24,memory_usage
+memory usage variation 25,memory_usage
+memory usage variation 26,memory_usage
+memory usage variation 27,memory_usage
+memory usage variation 28,memory_usage
+memory usage variation 29,memory_usage
+memory usage variation 30,memory_usage
+take a screenshot,screenshot
+capture screen,screenshot
+screenshot screen,screenshot
+snapshot,screenshot
+capture display,screenshot
+screenshot variation 6,screenshot
+screenshot variation 7,screenshot
+screenshot variation 8,screenshot
+screenshot variation 9,screenshot
+screenshot variation 10,screenshot
+screenshot variation 11,screenshot
+screenshot variation 12,screenshot
+screenshot variation 13,screenshot
+screenshot variation 14,screenshot
+screenshot variation 15,screenshot
+screenshot variation 16,screenshot
+screenshot variation 17,screenshot
+screenshot variation 18,screenshot
+screenshot variation 19,screenshot
+screenshot variation 20,screenshot
+screenshot variation 21,screenshot
+screenshot variation 22,screenshot
+screenshot variation 23,screenshot
+screenshot variation 24,screenshot
+screenshot variation 25,screenshot
+screenshot variation 26,screenshot
+screenshot variation 27,screenshot
+screenshot variation 28,screenshot
+screenshot variation 29,screenshot
+screenshot variation 30,screenshot
+lock screen,lock_screen
+lock computer,lock_screen
+lock pc,lock_screen
+secure screen,lock_screen
+lock session,lock_screen
+lock screen variation 6,lock_screen
+lock screen variation 7,lock_screen
+lock screen variation 8,lock_screen
+lock screen variation 9,lock_screen
+lock screen variation 10,lock_screen
+lock screen variation 11,lock_screen
+lock screen variation 12,lock_screen
+lock screen variation 13,lock_screen
+lock screen variation 14,lock_screen
+lock screen variation 15,lock_screen
+lock screen variation 16,lock_screen
+lock screen variation 17,lock_screen
+lock screen variation 18,lock_screen
+lock screen variation 19,lock_screen
+lock screen variation 20,lock_screen
+lock screen variation 21,lock_screen
+lock screen variation 22,lock_screen
+lock screen variation 23,lock_screen
+lock screen variation 24,lock_screen
+lock screen variation 25,lock_screen
+lock screen variation 26,lock_screen
+lock screen variation 27,lock_screen
+lock screen variation 28,lock_screen
+lock screen variation 29,lock_screen
+lock screen variation 30,lock_screen
+shutdown computer,shutdown
+turn off pc,shutdown
+shut down system,shutdown
+power off,shutdown
+shutdown,shutdown
+shutdown variation 6,shutdown
+shutdown variation 7,shutdown
+shutdown variation 8,shutdown
+shutdown variation 9,shutdown
+shutdown variation 10,shutdown
+shutdown variation 11,shutdown
+shutdown variation 12,shutdown
+shutdown variation 13,shutdown
+shutdown variation 14,shutdown
+shutdown variation 15,shutdown
+shutdown variation 16,shutdown
+shutdown variation 17,shutdown
+shutdown variation 18,shutdown
+shutdown variation 19,shutdown
+shutdown variation 20,shutdown
+shutdown variation 21,shutdown
+shutdown variation 22,shutdown
+shutdown variation 23,shutdown
+shutdown variation 24,shutdown
+shutdown variation 25,shutdown
+shutdown variation 26,shutdown
+shutdown variation 27,shutdown
+shutdown variation 28,shutdown
+shutdown variation 29,shutdown
+shutdown variation 30,shutdown
+restart computer,reboot
+reboot system,reboot
+restart pc,reboot
+reboot pc,reboot
+reboot,reboot
+reboot variation 6,reboot
+reboot variation 7,reboot
+reboot variation 8,reboot
+reboot variation 9,reboot
+reboot variation 10,reboot
+reboot variation 11,reboot
+reboot variation 12,reboot
+reboot variation 13,reboot
+reboot variation 14,reboot
+reboot variation 15,reboot
+reboot variation 16,reboot
+reboot variation 17,reboot
+reboot variation 18,reboot
+reboot variation 19,reboot
+reboot variation 20,reboot
+reboot variation 21,reboot
+reboot variation 22,reboot
+reboot variation 23,reboot
+reboot variation 24,reboot
+reboot variation 25,reboot
+reboot variation 26,reboot
+reboot variation 27,reboot
+reboot variation 28,reboot
+reboot variation 29,reboot
+reboot variation 30,reboot
+gibrish,unknown
