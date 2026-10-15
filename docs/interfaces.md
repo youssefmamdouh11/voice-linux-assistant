@@ -1,62 +1,28 @@
 # Project Interfaces
 
-This document is the shared contract between the Speech & Audio, AI, OS & Security, Execution, and GUI modules.
+## Shared command object (AI -> Execution -> GUI)
 
-## 1. Speech & Audio -> AI
+The command object follows `ai/intents_schema.json` and `ai/schema_guide.md` and uses these agreed fields:
 
-Function: `listen_and_transcribe()`
+- `text`: original recognized speech.
+- `intent`: predicted intent name.
+- `confidence`: confidence from 0.0 to 1.0.
+- `entities`: extracted parameters such as `app_name`, `path`, `action`, or `target`.
+- `status`: `pending`, `executed`, `blocked_security`, or `failed`.
+- `error_message`: error or security-block explanation, otherwise `null`.
 
-- Input: microphone audio (captured by the audio module).
-- Output: recognized speech as a Python `str`.
-- Errors: raise a clear exception if the microphone or speech-recognition backend is unavailable.
-- The module must not record audio merely because it is imported.
+## Execution interface
 
-Example output: `"open firefox"`
+Function: `execute(command)`
 
-## 2. AI -> OS & Security
+Input: the shared command object above.
 
-The AI output follows `ai/intents_schema.json` and `ai/schema_guide.md`.
+Output: the same fields, with `status` and `error_message` updated to describe the execution result.
 
-Required fields:
-- `text`: original recognized text.
-- `intent`: one of the schema's intent names.
-- `confidence`: number from 0.0 to 1.0.
-- `entities`: object containing recognized parameters.
+Week 2 executor intents: `open_app`, `close_app`, `time`, `disk`, `memory`, and `screenshot`.
 
-The security layer must consume the schema's intent names, not invent alternative names such as `volume_up` or `screenshot`.
+The executor uses explicit argument lists and `subprocess.run(..., shell=False)`. The GUI must display the returned status and error message; the executor must not invent a separate response shape.
 
-## 3. OS & Security -> Execution
+## Scope boundary
 
-Function: `validate(command, confirmed=False)`
-
-Input: a command dictionary following the AI schema and an optional explicit confirmation flag.
-
-Output: a dictionary with:
-- `status`: `APPROVED`, `REJECTED`, or `NEEDS_CONFIRMATION`.
-- `command`: a list of executable arguments only when approved.
-- `reason`: human-readable explanation.
-
-Never pass raw speech to a shell. Only known intents and explicitly constructed argument lists may reach the executor. Paths must stay inside the current user's home directory. Dangerous/system-changing operations must require confirmation.
-
-## 4. Execution -> GUI
-
-Function: `execute(validated_command)`
-
-Input: the validation result dictionary.
-
-Output:
-- `success`: boolean.
-- `output`: captured standard output, if any.
-- `message`: user-readable result or error.
-
-Execution must reject anything whose status is not `APPROVED`. Use argument lists with `subprocess.run(..., shell=False)`; never use `shell=True`.
-
-## 5. GUI
-
-The GUI displays the recognized text, requested action, confirmation prompt (when needed), and execution result. It must not bypass the security validator.
-
-## 6. Integration rules
-
-- Keep public function names and dictionary keys consistent with this document.
-- Unit tests must mock subprocess calls and must not run destructive commands.
-- Week 1 defines interfaces and setup; later weeks implement and test modules incrementally.
+Security validation and `command_map.py` integration are handled separately according to the agreed weekly plan. The executor supports only the six Week 2 intents until the Week 3 expansion.
