@@ -1,26 +1,81 @@
-"""Run only command argument lists approved by the security validator."""
+"""Week 2 executor for the six agreed basic intents.
+
+Input/output use the shared AI/GUI JSON fields:
+text, intent, confidence, entities, status, error_message.
+All subprocess calls use argument lists and shell=False.
+"""
 import subprocess
 from typing import Any
 
+ALLOWED_APPS = {
+    "firefox": "firefox",
+    "gedit": "gedit",
+    "terminal": "gnome-terminal",
+    "nautilus": "nautilus",
+    "calculator": "gnome-calculator",
+    "vlc": "vlc",
+}
 
-def execute(validated_command: dict[str, Any]) -> dict[str, Any]:
-    """Execute an APPROVED command. Never uses a shell."""
-    if not isinstance(validated_command, dict):
-        return {"success": False, "output": "", "message": "Invalid validation result."}
-    if validated_command.get("status") != "APPROVED":
+
+def _result(command: dict[str, Any], status: str, error_message: str | None = None) -> dict[str, Any]:
+    """Return the command in the shared JSON contract with an updated status."""
+    result = {
+        "text": command.get("text", ""),
+        "intent": command.get("intent", "unknown"),
+        "confidence": command.get("confidence", 0.0),
+        "entities": command.get("entities", {}),
+        "status": status,
+        "error_message": error_message,
+    }
+    return result
+
+
+def execute(command: dict[str, Any]) -> dict[str, Any]:
+    """Execute one of the six Week 2 intents and return the shared JSON shape."""
+    if not isinstance(command, dict):
         return {
-            "success": False,
-            "output": "",
-            "message": validated_command.get("reason", "Command was not approved."),
+            "text": "",
+            "intent": "unknown",
+            "confidence": 0.0,
+            "entities": {},
+            "status": "failed",
+            "error_message": "Command must be a JSON-style dictionary.",
         }
 
-    argv = validated_command.get("command")
-    if (
-        not isinstance(argv, list)
-        or not argv
-        or not all(isinstance(arg, str) for arg in argv)
-    ):
-        return {"success": False, "output": "", "message": "Approved command must contain a valid argument list."}
+    intent = command.get("intent")
+    entities = command.get("entities")
+    if not isinstance(entities, dict):
+        return _result(command, "failed", "The entities field must be an object.")
+
+    argv: list[str]
+    if intent == "open_app":
+        app_name = entities.get("app_name")
+        executable = ALLOWED_APPS.get(app_name)
+        if executable is None:
+            return _result(command, "blocked_security", "Application is not in the allowed app list.")
+        argv = [executable]
+
+    elif intent == "close_app":
+        app_name = entities.get("app_name")
+        process_name = ALLOWED_APPS.get(app_name)
+        if process_name is None:
+            return _result(command, "blocked_security", "Application is not in the allowed app list.")
+        argv = ["pkill", "-x", process_name]
+
+    elif intent == "time":
+        argv = ["date"]
+
+    elif intent == "disk":
+        argv = ["df", "-h"]
+
+    elif intent == "memory":
+        argv = ["free", "-h"]
+
+    elif intent == "screenshot":
+        argv = ["gnome-screenshot"]
+
+    else:
+        return _result(command, "failed", f"Unsupported Week 2 intent: {intent!r}")
 
     try:
         completed = subprocess.run(
@@ -32,11 +87,14 @@ def execute(validated_command: dict[str, Any]) -> dict[str, Any]:
             timeout=15,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"success": False, "output": "", "message": f"Execution failed: {exc}"}
+        return _result(command, "failed", str(exc))
 
     output = (completed.stdout or completed.stderr or "").strip()
-    return {
-        "success": completed.returncode == 0,
-        "output": output,
-        "message": "Command completed." if completed.returncode == 0 else "Command returned an error.",
-    }
+    result = _result(
+        command,
+        "executed" if completed.returncode == 0 else "failed",
+        None if completed.returncode == 0 else (output or "Command returned an error."),
+    )
+    # The GUI can display output via the agreed error_message field only for errors;
+    # successful commands keep error_message null as specified by the shared schema.
+    return result
