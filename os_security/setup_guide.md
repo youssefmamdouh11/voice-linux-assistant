@@ -1,20 +1,36 @@
-# Setup Guide & Environment Preparation (Week 1)
+# Setup Guide & Environment Preparation
 
-## 1. System Dependencies (Ubuntu 22.04)
-Run the following commands in your Ubuntu terminal:
+Target environment: Ubuntu 22.04, Python 3.10 or newer.
 
+## 1. System packages
+
+```bash
 sudo apt update
+sudo apt install -y python3-pip python3-venv portaudio19-dev
+```
 
-sudo apt install -y python3-pip python3-venv portaudio19-dev python3-pyaudio
+## 2. Create and activate a virtual environment
 
-## 2. Virtual Environment Setup
-Run these commands to create and activate the virtual environment:
+Run these commands from the repository root:
 
-python3 -m venv venv
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
 
-source venv/bin/activate
+## 3. Install the current project dependencies
 
-## 3. Install Project Requirements
-Run this command to install all dependencies:
-
+```bash
+python -m pip install --upgrade pip
 pip install -r requirements.txt
+```
+
+The current requirements cover the Week 2 microphone-capture foundation. Whisper, wake-word detection, machine-learning, and GUI dependencies should be added when their modules are implemented.
+
+## 4. Run tests
+
+```bash
+python -m pytest -q
+```
+
+Use the default microphone unless a device is explicitly configured. Do not run real shutdown, reboot, or file-deletion commands as tests.
