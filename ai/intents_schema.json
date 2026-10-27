@@ -9,16 +9,25 @@
     "intent": {
       "type": "string",
       "enum": [
-        "open_app",
+      "open_app",
         "close_app",
-        "create_folder",
-        "delete_file",
-        "adjust_volume",
-        "adjust_brightness",
-        "system_control",
-        "take_screenshot",
-        "check_system_status",
-        "unknown"
+        "time",
+        "disk",
+        "memory",
+        "screenshot",
+        "calculator",
+        "terminal",
+        "nautilus",
+        "gedit",
+        "vlc",
+        "firefox",
+        "chrome",
+        "lock_screen",
+        "open_file",
+        "close_file",
+        "open_folder",
+        "close_folder",
+        "delete_file"
       ]
     },
     "confidence": {
@@ -42,6 +51,9 @@
     "status": {
       "type": "string",
       "enum": ["pending", "executed", "blocked_security", "failed"]
+    },
+    "needs_confirmation": {
+      "type": "boolean"
     },
     "error_message": {
       "type": ["string", "null"]
