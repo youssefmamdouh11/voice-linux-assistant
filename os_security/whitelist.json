@@ -1,0 +1,26 @@
+{
+  "version": "0.1",
+  "default": "deny",
+  "allowed_base": "~",
+  "allowed_apps": ["firefox", "gedit", "gnome-terminal", "nautilus", "gnome-calculator", "vlc"],
+  "intents": {
+    "open_app":      { "template": ["{app}"], "confirm": false },
+    "list_files":    { "template": ["ls", "{path}"], "confirm": false },
+    "current_dir":   { "template": ["pwd"], "confirm": false },
+    "open_folder":   { "template": ["xdg-open", "{path}"], "confirm": false },
+    "create_folder": { "template": ["mkdir", "{path}"], "confirm": false },
+    "create_file":   { "template": ["touch", "{path}"], "confirm": false },
+    "copy_file":     { "template": ["cp", "{src}", "{dst}"], "confirm": false },
+    "move_file":     { "template": ["mv", "{src}", "{dst}"], "confirm": true },
+    "delete_file":   { "template": ["rm", "{path}"], "confirm": true },
+    "show_time":     { "template": ["date"], "confirm": false },
+    "volume_up":   { "template": ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"] },
+    "volume_down": { "template": ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-10%"] },
+    "disk_usage":    { "template": ["df", "-h"], "confirm": false },
+    "memory_usage":  { "template": ["free", "-h"], "confirm": false },
+    "screenshot":    { "template": ["gnome-screenshot"], "confirm": false },
+    "lock_screen":   { "template": ["loginctl", "lock-session"], "confirm": false },
+    "shutdown":      { "template": ["systemctl", "poweroff"], "confirm": true },
+    "reboot":        { "template": ["systemctl", "reboot"], "confirm": true }
+  }
+}

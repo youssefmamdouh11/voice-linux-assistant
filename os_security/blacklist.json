@@ -1,0 +1,17 @@
+{
+  "version": "0.1",
+  "commands": [
+    "sudo", "su", "pkexec",
+    "dd", "mkfs", "fdisk", "parted", "shred",
+    "killall", "chown"
+  ],
+  "patterns": [
+    "rm -rf", "rm -r", "rm --no-preserve-root",
+    "chmod -R", "chmod 777", "chmod u+s",
+    "curl", "wget", "nc -e",
+    "apt remove", "apt purge", "dpkg -r",
+    "kill -9 1"
+  ],
+  "protected_paths": ["/", "/etc", "/boot", "/bin", "/usr", "/var", "/dev", "/proc"],
+  "shell_operators": [";", "&&", "||", "|", ">", ">>", "`", "$("]
+}
