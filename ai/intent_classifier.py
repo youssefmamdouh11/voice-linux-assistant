@@ -118,7 +118,6 @@ def classify_intent(text):
             "error_message": None
         }
     elif "screenshot" in text or "capture" in text or "snapshot" in text:
-    elif "screenshot" in text or "capture screen" in text:
         return {
             "intent": "screenshot",
             "entities": {},
@@ -132,7 +131,7 @@ def classify_intent(text):
             "status": "pending",
             "error_message": None
         }
-    elif "shutdown" in text or "turn off" in text:
+    elif "shutdown" in text or "turn off" in text or "power off" in text:
         return {
             "intent": "shutdown",
             "entities": {},
@@ -151,5 +150,5 @@ def classify_intent(text):
             "intent": "unknown",
             "entities": {},
             "status": "failed",
-            "error_message": "Unknown command or unsupported intent."
+            "error_message": "Command not recognized or unsupported intent."
         }
