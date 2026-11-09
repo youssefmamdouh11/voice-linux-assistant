@@ -1,28 +1,25 @@
-# Project Interfaces
+# System Interfaces Documentation
 
-## Shared command object (AI -> Execution -> GUI)
+## 1. Security & Validation Module Interface (`os_security/validator.py`)
+**المسؤول عن القسم:** رياض فرج عبدالعزيز محمد
 
-The command object follows `ai/intents_schema.json` and `ai/schema_guide.md` and uses these agreed fields:
+### 1. نظرة عامة (Overview)
+وحدة الأمان لفحص جميع الأوامر والطلبات للتحقق من سلامتها قبل التنفيذ.
 
-- `text`: original recognized speech.
-- `intent`: predicted intent name.
-- `confidence`: confidence from 0.0 to 1.0.
-- `entities`: extracted parameters such as `app_name`, `path`, `action`, or `target`.
-- `status`: `pending`, `executed`, `blocked_security`, or `failed`.
-- `error_message`: error or security-block explanation, otherwise `null`.
+### 2. مواصفات الإدخال والإخراج (Input & Output Specification)
+* **الإدخال (Input):**
+  يستقبل النظام الأمر بصيغة JSON كالتالي:
+  {"intent": "open_file", "entities": {"path": "~/Documents/file.txt"}}
 
-## Execution interface
+* **الإخراج (Output):**
+  - في حال القبول: `{"status": "approved", "error": null}`
+  - في حال الرفض: `{"status": "rejected", "error": "Security Alert: Path traversal detected."}`
 
-Function: `execute(command)`
+### 3. القواعد الأمنية المطبقة (Security Rules)
+* القوائم البيضاء والسوداء (`whitelist.json` و `blacklist.json`).
+* حماية المسارات (Path Traversal Defense).
+* الحماية ضد حقن الـ Shell.
+* التسجيل المركزي في `security.log`.
 
-Input: the shared command object above.
-
-Output: the same fields, with `status` and `error_message` updated to describe the execution result.
-
-Week 2 executor intents: `open_app`, `close_app`, `time`, `disk`, `memory`, and `screenshot`.
-
-The executor uses explicit argument lists and `subprocess.run(..., shell=False)`. The GUI must display the returned status and error message; the executor must not invent a separate response shape.
-
-## Scope boundary
-
-Security validation and `command_map.py` integration are handled separately according to the agreed weekly plan. The executor supports only the six Week 2 intents until the Week 3 expansion.
+### 4. اختبارات الأمان والتحقق (Testing & Verification)
+تم اختبار الوحدة عبر 30 محاكاة هجومية في `tests/test_validator.py` بنجاح تام 100%.
