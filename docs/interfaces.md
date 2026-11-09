@@ -10,6 +10,7 @@ The command object follows `ai/intents_schema.json` and `ai/schema_guide.md` and
 - `entities`: extracted parameters such as `app_name`, `path`, `action`, `target`, or command `output`.
 - `status`: `pending`, `executed`, `blocked_security`, `failed`, or `needs_confirmation`.
 - `error_message`: error or security-block explanation, otherwise `null`.
+- `needs_confirmation` (optional): boolean flag indicating whether confirmation is required before execution.
 
 ## 2. Execution Interface (`execution/executor.py`)
 
@@ -17,29 +18,21 @@ Function: `execute(command)`
 
 - **Input:** the shared command object above.
 - **Output:** the same shared fields, with `status` and `error_message` updated to describe the execution result (and `entities["output"]` populated when a system command returns stdout text).
-- **Week 2 executor intents:** `open_app`, `close_app`, `time`, `disk`, `memory`, and `screenshot`.
-- **Execution rules:** GUI apps in `open_app` are launched non-blocking via `subprocess.Popen(..., shell=False)`, while short-lived commands use `subprocess.run(..., shell=False)`. The executor never uses `shell=True` and never invents a separate response shape.
+- **Week 2 & Week 3 Supported Intents (18+ Intents):**
+  - **App Control:** `open_app`, `close_app`
+  - **System Info & Status:** `time` / `show_time`, `disk` / `disk_usage`, `memory` / `memory_usage`, `screenshot` / `take_screenshot`, `current_dir`
+  - **File System Management:** `list_files`, `open_folder` / `open_file`, `close_folder`, `close_file`, `create_folder`, `create_file`, `copy_file`, `move_file`, `delete_file`
+  - **Volume & Power Management:** `volume_up`, `volume_down`, `adjust_volume`, `lock_screen`, `shutdown`, `reboot`
+- **Dynamic Integration with `os_security/command_map.py`:**
+  - Integrates dynamically with `os_security/command_map.py` when populated to resolve OS argument lists (`argv`).
+  - Falls back cleanly to safe built-in command implementations aligned with `os_security/whitelist.json` and `ai/intents_schema.json`.
+- **Confirmation Gate (`needs_confirmation`):**
+  - High-risk operations (`move_file`, `delete_file`, `shutdown`, `reboot`) or commands with `needs_confirmation: true` require explicit confirmation (`confirmed: true` in command or entities).
+  - Unconfirmed commands return `status: "needs_confirmation"` and `needs_confirmation: true` without executing system commands.
+- **Execution Rules:** GUI applications in `open_app` are launched non-blocking via `subprocess.Popen(..., shell=False)`, while short-lived system commands use `subprocess.run(..., shell=False)`. The executor strictly avoids `shell=True` and maintains the unified JSON response shape.
 
 ## 3. Security & Validation Module Interface (`os_security/validator.py`)
 
-**وحدة الحماية والتحقق من الأوامر**:
-
-### 1. نظرة عامة (Overview)
-مسؤول عن التحقق من جميع الأوامر المستلمة قبل تنفيذها.
-
-### 2. مواصفات المدخلات والمخرجات (Input & Output Specification)
-* **المدخلات (Input):**
-  مدخلات الأوامر بتنسيق JSON المعياري المشترك (`text`, `intent`, `confidence`, `entities`, `status`, `error_message`).
-* **المخرجات (Output):**
-  - الاستجابة عند القبول: تمرير الكائن المشترك للتنفيذ (`status: "pending"` و `error_message: null`).
-  - الاستجابة عند الرفض: `status: "blocked_security"` مع توضيح السبب في `error_message`.
-
-### 3. القواعد الأمنية المتبعة (Security Rules)
-* استخدام القوائم (`whitelist.json` و `blacklist.json`).
-* الحماية ضد (Path Traversal Defense).
-* منع تنفيذ أوامر Shell (`shell=False`).
-* تسجيل العمليات المرفوضة في `security.log`.
-
-## 4. Scope Boundary
-
-Security validation (`validator.py`) and `command_map.py` integration are handled in Week 3 according to the agreed project plan.
+- Validates incoming command JSON against security rules (`whitelist.json` and `blacklist.json`).
+- Prevents forbidden shell operators (`;&|><$` and backticks) and path traversal outside user home directory.
+- Returns `status: "blocked_security"` when security violations are detected.
