@@ -3,19 +3,36 @@ import os
 import re
 import logging
 
-# إعداد نظام الـ Logging لتسجيل الأوامر المرفوضة تلقائياً في ملف security.log
 logging.basicConfig(
     filename='security.log',
     level=logging.WARNING,
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+ALLOWED_INTENT_ALIASES = {
+    "open_app", "close_app", "time", "show_time", "get_date",
+    "disk", "disk_usage", "disk_space", "memory", "memory_usage", "cpu_ram_usage",
+    "screenshot", "take_screenshot", "list_files", "current_dir", "get_current_dir",
+    "open_folder", "close_folder", "create_folder", "create_file",
+    "open_file", "close_file", "copy_file", "move_file", "delete_file",
+    "volume_up", "volume_down", "adjust_volume", "lock_screen",
+    "shutdown", "reboot", "system_control", "system_uptime", "get_ip"
+}
+
+ALLOWED_APP_NAMES = {
+    "firefox", "gedit", "terminal", "gnome-terminal",
+    "nautilus", "calculator", "gnome-calculator", "vlc"
+}
+
+
 class CommandValidator:
-    def __init__(self, whitelist_path="os_security/whitelist.json", blacklist_path="os_security/blacklist.json"):
-        self.whitelist = self._load_json(whitelist_path)
-        self.blacklist = self._load_json(blacklist_path)
-        
-        # قائمة الرموز الممنوعة للـ Shell Injection
+    def __init__(self, whitelist_path=None, blacklist_path=None):
+        wl_path = whitelist_path or os.path.join(BASE_DIR, "whitelist.json")
+        bl_path = blacklist_path or os.path.join(BASE_DIR, "blacklist.json")
+        self.whitelist = self._load_json(wl_path)
+        self.blacklist = self._load_json(bl_path)
         self.forbidden_shell_chars = re.compile(r'[;&|<>`$()]')
 
     def _load_json(self, filepath):
@@ -24,52 +41,83 @@ class CommandValidator:
                 try:
                     return json.load(f)
                 except json.JSONDecodeError:
-                    return []
-        return []
+                    return {}
+        return {}
+
+    def _get_allowed_intents(self):
+        if isinstance(self.whitelist, dict):
+            intents_dict = self.whitelist.get("intents", {})
+            if isinstance(intents_dict, dict):
+                return set(intents_dict.keys()) | ALLOWED_INTENT_ALIASES
+        if isinstance(self.whitelist, list):
+            return set(self.whitelist) | ALLOWED_INTENT_ALIASES
+        return ALLOWED_INTENT_ALIASES
+
+    def _get_blacklisted_items(self):
+        if isinstance(self.blacklist, dict):
+            cmds = set(self.blacklist.get("commands", []))
+            patterns = set(self.blacklist.get("patterns", []))
+            return cmds | patterns
+        if isinstance(self.blacklist, list):
+            return set(self.blacklist)
+        return set()
 
     def validate(self, intent_data):
-        """
-        التحقق من صحة وأمان الأمر الوارد من الـ Classifier وتسجيل المخالفات في الـ Log
-        """
+        if not isinstance(intent_data, dict):
+            return {"status": "rejected", "error": "Invalid command format."}
+
         intent = intent_data.get("intent")
         entities = intent_data.get("entities", {})
-        target_path = entities.get("path", "")
+        if not isinstance(entities, dict):
+            entities = {}
 
-        # 1. التحقق من الـ Blacklist
-        if intent in self.blacklist:
+        blacklisted = self._get_blacklisted_items()
+        if intent in blacklisted:
             error_msg = f"Intent '{intent}' is blacklisted for security reasons."
             self._log_and_reject(intent_data, error_msg)
             return {"status": "rejected", "error": error_msg}
 
-        # 2. التحقق من الـ Whitelist
-        if self.whitelist and intent not in self.whitelist:
+        allowed_intents = self._get_allowed_intents()
+        if not intent or intent not in allowed_intents:
             error_msg = f"Intent '{intent}' is not in the allowed whitelist."
             self._log_and_reject(intent_data, error_msg)
             return {"status": "rejected", "error": error_msg}
 
-        # 3. حماية مجلد الـ Home (Path Traversal)
-        if target_path:
-            expanded_path = os.path.expanduser(target_path)
-            home_dir = os.path.expanduser("~")
-            abs_path = os.path.abspath(expanded_path)
-            
-            if not abs_path.startswith(home_dir) or ".." in target_path:
-                error_msg = f"Security Alert: Path traversal or access outside home detected in '{target_path}'."
-                self._log_and_reject(intent_data, error_msg)
-                return {"status": "rejected", "error": error_msg}
-
-        # 4. الحماية ضد رموز الـ Shell الممنوعة
         for key, value in entities.items():
-            if isinstance(value, str) and self.forbidden_shell_chars.search(value):
-                error_msg = f"Security Alert: Forbidden shell characters detected in entity '{key}'."
+            if isinstance(value, str):
+                if self.forbidden_shell_chars.search(value) or any(
+                    pat in value for pat in blacklisted
+                ):
+                    error_msg = f"Security Alert: Forbidden shell characters detected in entity '{key}'."
+                    self._log_and_reject(intent_data, error_msg)
+                    return {"status": "rejected", "error": error_msg}
+
+        for path_key in ("path", "file_name", "folder_name", "src", "dst", "target"):
+            target_path = entities.get(path_key, "")
+            if isinstance(target_path, str) and target_path.strip():
+                raw_p = target_path.strip()
+                home_dir = os.path.realpath(os.path.expanduser("~"))
+                if raw_p.startswith("~"):
+                    expanded_path = os.path.expanduser(raw_p)
+                elif os.path.isabs(raw_p):
+                    expanded_path = raw_p
+                else:
+                    expanded_path = os.path.join(home_dir, raw_p)
+                abs_path = os.path.realpath(expanded_path)
+
+                if not (abs_path == home_dir or abs_path.startswith(home_dir + os.sep)) or ".." in raw_p:
+                    error_msg = f"Security Alert: Path traversal or access outside home detected in '{raw_p}'."
+                    self._log_and_reject(intent_data, error_msg)
+                    return {"status": "rejected", "error": error_msg}
+
+        if intent in ("open_app", "close_app"):
+            app_name = str(entities.get("app_name") or "").strip().lower()
+            if app_name and app_name not in ALLOWED_APP_NAMES:
+                error_msg = f"Security Alert: Application '{app_name}' is not in allowed_apps."
                 self._log_and_reject(intent_data, error_msg)
                 return {"status": "rejected", "error": error_msg}
 
-        # إذا اجتاز كافة الاختبارات بنجاح
         return {"status": "approved", "error": None}
 
     def _log_and_reject(self, intent_data, error_msg):
-        """
-        دالة داخلية لتسجيل الأمر المرفوض في سجلات الأمان
-        """
         logging.warning(f"Blocked Intent Data: {intent_data} | Reason: {error_msg}")
