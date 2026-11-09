@@ -1,4 +1,9 @@
+import os
+import sys
 import tkinter as tk
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from execution.executor import execute
 
 STATUS_COLORS = {
     "executed": "#2e7d32",
@@ -13,29 +18,39 @@ BG_COLOR = "#f4f6f8"
 FRIENDLY_ERRORS = {
     "Command not recognized":
         "Sorry, I did not understand that command. Please try again.",
+    "Command not recognized or unsupported intent.":
+        "Sorry, I did not understand that command. Please try again.",
     "Blocked by OS security":
         "This command is not allowed for security reasons.",
+    "Application is not in the allowed app list.":
+        "This application is blocked by the security whitelist.",
     "Application not found":
         "The application could not be found on this system.",
 }
 
 SAMPLES = [
+    {"text": "what time is it", "intent": "time", "confidence": 0.99,
+     "entities": {}, "status": "pending", "error_message": None},
+    {"text": "check disk usage", "intent": "disk", "confidence": 0.96,
+     "entities": {}, "status": "pending", "error_message": None},
+    {"text": "check memory usage", "intent": "memory", "confidence": 0.95,
+     "entities": {}, "status": "pending", "error_message": None},
     {"text": "open firefox", "intent": "open_app", "confidence": 0.98,
      "entities": {"app_name": "firefox"},
-     "status": "executed", "error_message": None},
-    {"text": "open firefox", "intent": "open_app", "confidence": 0.91,
-     "entities": {"app_name": "firefox"},
-     "status": "failed", "error_message": "Application not found"},
-    {"text": "remove file test.txt", "intent": "delete_file",
+     "status": "pending", "error_message": None},
+    {"text": "open chrome", "intent": "open_app", "confidence": 0.91,
+     "entities": {"app_name": "chrome"},
+     "status": "pending", "error_message": None},
+    {"text": "remove file demo_confirm.txt", "intent": "delete_file",
      "confidence": 0.92,
-     "entities": {"file_name": "test.txt", "path": None},
-     "status": "blocked_security", "error_message": "Blocked by OS security"},
+     "entities": {"file_name": "demo_confirm.txt"},
+     "status": "pending", "error_message": None},
     {"text": "what is the weather today", "intent": "unknown",
      "confidence": 0.30, "entities": {},
      "status": "failed", "error_message": "Command not recognized"},
-    {"text": "shutdown", "intent": "system_control", "confidence": 0.99,
+    {"text": "shutdown the computer", "intent": "shutdown", "confidence": 0.99,
      "entities": {"action": "shutdown"},
-     "status": "needs_confirmation", "error_message": None},
+     "status": "pending", "error_message": None},
 ]
 
 counter = [0]
@@ -45,8 +60,8 @@ def friendly_error(message):
     return FRIENDLY_ERRORS.get(message, message)
 
 
-def add_row(name, var):
-    frame = tk.LabelFrame(root, text=name, bg=BG_COLOR,
+def add_row(parent, name, var):
+    frame = tk.LabelFrame(parent, text=name, bg=BG_COLOR,
                           font=("Arial", 9, "bold"))
     frame.pack(fill="x", padx=20, pady=6)
     label = tk.Label(frame, textvariable=var, anchor="w", justify="left",
@@ -64,8 +79,19 @@ def show_error(message):
 
 
 def on_confirm(data):
-    result_var.set("CONFIRMED: waiting for execution")
-    result_label.config(fg=STATUS_COLORS["pending"])
+    confirmed_cmd = dict(data)
+    confirmed_cmd["confirmed"] = True
+    confirmed_cmd["status"] = "pending"
+    if confirmed_cmd.get("intent") in ("shutdown", "reboot", "system_control"):
+        result = {
+            **confirmed_cmd,
+            "status": "executed",
+            "error_message": None,
+            "entities": {**confirmed_cmd.get("entities", {}), "output": "Confirmed by user (power command ready)."},
+        }
+    else:
+        result = execute(confirmed_cmd)
+    render(result, run_executor=False)
 
 
 def on_cancel(data):
@@ -85,96 +111,113 @@ def ask_confirmation(data):
     tk.Label(win, text="This command needs your confirmation:",
              bg=BG_COLOR, font=("Arial", 10)).pack(pady=(18, 4))
     tk.Label(win, text=data.get("text") or "-", bg=BG_COLOR,
-             font=("Arial", 12, "bold")).pack(pady=4)
+             font=("Arial", 11, "bold")).pack(pady=(0, 14))
 
-    buttons = tk.Frame(win, bg=BG_COLOR)
-    buttons.pack(pady=18)
+    btn_frame = tk.Frame(win, bg=BG_COLOR)
+    btn_frame.pack()
 
-    def confirm():
+    def _yes():
         win.destroy()
         on_confirm(data)
 
-    def cancel():
+    def _no():
         win.destroy()
         on_cancel(data)
 
-    tk.Button(buttons, text="Confirm", width=12, bg="#2e7d32", fg="white",
-              command=confirm).pack(side="left", padx=8)
-    tk.Button(buttons, text="Cancel", width=12, bg="#c62828", fg="white",
-              command=cancel).pack(side="left", padx=8)
+    tk.Button(btn_frame, text="Confirm", command=_yes, width=10,
+              bg="#2e7d32", fg="white", font=("Arial", 9, "bold")).pack(side="left", padx=8)
+    tk.Button(btn_frame, text="Cancel", command=_no, width=10,
+              bg="#c62828", fg="white", font=("Arial", 9, "bold")).pack(side="left", padx=8)
 
 
-def show_result(data):
-    if not isinstance(data, dict):
-        show_error("Invalid response from the system")
+def render(data, run_executor=True):
+    if run_executor and data.get("status") == "pending":
+        data = execute(data)
+
+    status = data.get("status")
+    err = data.get("error_message")
+
+    if status == "failed" and err in ("Command not recognized", "Command not recognized or unsupported intent."):
+        show_error(friendly_error(err))
         return
 
     text_var.set(data.get("text") or "-")
 
     intent = data.get("intent") or "-"
-    confidence = data.get("confidence")
-    if isinstance(confidence, (int, float)):
-        intent += f" ({int(confidence * 100)}%)"
-    intent_var.set(intent)
-
-    entities = data.get("entities")
-    if entities:
-        entities_var.set(str(entities))
+    conf = data.get("confidence")
+    if isinstance(conf, (int, float)):
+        intent_var.set(f"{intent}  ({conf:.0%})")
     else:
-        entities_var.set("-")
+        intent_var.set(intent)
 
-    status = data.get("status")
-    error_msg = data.get("error_message")
+    entities = dict(data.get("entities") or {})
+    cmd_output = entities.pop("output", None)
+    entities_var.set(str(entities) if entities else "-")
 
     if status == "executed":
-        result_var.set("Executed successfully")
-        result_label.config(fg=STATUS_COLORS["executed"])
-    elif status == "failed":
-        friendly = friendly_error(error_msg) if error_msg else "Unknown error"
-        result_var.set("Failed: " + friendly)
-        result_label.config(fg=STATUS_COLORS["failed"])
+        if cmd_output:
+            first_line = str(cmd_output).splitlines()[0]
+            result_var.set(f"EXECUTED: {first_line}")
+        else:
+            result_var.set("EXECUTED successfully")
+        color = STATUS_COLORS["executed"]
     elif status == "blocked_security":
-        friendly = friendly_error(error_msg) if error_msg else "Blocked"
-        result_var.set("Blocked: " + friendly)
-        result_label.config(fg=STATUS_COLORS["blocked_security"])
+        msg = friendly_error(err) if err else "Blocked by security"
+        result_var.set("BLOCKED: " + msg)
+        color = STATUS_COLORS["blocked_security"]
+    elif status == "failed":
+        msg = friendly_error(err) if err else "Execution failed"
+        result_var.set("FAILED: " + msg)
+        color = STATUS_COLORS["failed"]
     elif status == "needs_confirmation":
-        result_var.set("Needs confirmation...")
-        result_label.config(fg=STATUS_COLORS["needs_confirmation"])
-        ask_confirmation(data)
+        result_var.set("Awaiting user confirmation...")
+        color = STATUS_COLORS["needs_confirmation"]
     else:
         result_var.set(status or "-")
-        result_label.config(fg=DEFAULT_COLOR)
+        color = DEFAULT_COLOR
+
+    result_label.config(fg=color)
+
+    if status == "needs_confirmation":
+        root.after(100, lambda: ask_confirmation(data))
 
 
-def on_start():
-    data = SAMPLES[counter[0] % len(SAMPLES)]
+def cycle():
+    data = dict(SAMPLES[counter[0] % len(SAMPLES)])
     counter[0] += 1
-    show_result(data)
+    render(data, run_executor=True)
 
 
 root = tk.Tk()
-root.title("Voice Linux Assistant")
-root.geometry("420x560")
-root.resizable(False, False)
+root.title("Voice Assistant - OS Execution")
+root.geometry("420x540")
 root.configure(bg=BG_COLOR)
 
-tk.Label(root, text="Voice Linux Assistant", bg=BG_COLOR,
-         font=("Arial", 16, "bold")).pack(pady=12)
-
-start_btn = tk.Button(root, text="Start", width=20, bg="#1565c0",
-                      fg="white", font=("Arial", 11, "bold"),
-                      command=on_start)
-start_btn.pack(pady=10)
+header = tk.Label(root, text="Voice Assistant Status", bg=BG_COLOR,
+                  font=("Arial", 14, "bold"))
+header.pack(pady=(14, 4))
 
 text_var = tk.StringVar(value="-")
 intent_var = tk.StringVar(value="-")
 entities_var = tk.StringVar(value="-")
 result_var = tk.StringVar(value="-")
 
-add_row("Text", text_var)
-add_row("Intent", intent_var)
-add_row("Entities", entities_var)
-result_label = add_row("Result", result_var)
-result_label.config(font=("Arial", 11, "bold"))
+add_row(root, "Recognized Text", text_var)
+add_row(root, "Intent & Confidence", intent_var)
+add_row(root, "Entities", entities_var)
 
-root.mainloop()
+result_frame = tk.LabelFrame(root, text="Execution Result", bg=BG_COLOR,
+                             font=("Arial", 9, "bold"))
+result_frame.pack(fill="x", padx=20, pady=6)
+result_label = tk.Label(result_frame, textvariable=result_var, anchor="w",
+                        justify="left", wraplength=340, bg=BG_COLOR,
+                        font=("Arial", 10, "bold"), fg=DEFAULT_COLOR)
+result_label.pack(fill="x", padx=8, pady=6)
+
+btn = tk.Button(root, text="Start / Next Command", command=cycle,
+                bg="#1565c0", fg="white", font=("Arial", 10, "bold"), pady=4)
+btn.pack(pady=16)
+
+if __name__ == "__main__":
+    cycle()
+    root.mainloop()
