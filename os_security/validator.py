@@ -1,139 +1,75 @@
 import json
 import os
 import re
-from pathlib import Path
+import logging
 
-PENDING = "pending"
-NEEDS_CONFIRMATION = "needs_confirmation"
-BLOCKED = "blocked_security"
-FAILED = "failed"
+# إعداد نظام الـ Logging لتسجيل الأوامر المرفوضة تلقائياً في ملف security.log
+logging.basicConfig(
+    filename='security.log',
+    level=logging.WARNING,
+    format='%(asctime)s - %(levelname)s - %(message)s'
+)
 
-_DIR = Path(__file__).resolve().parent
+class CommandValidator:
+    def __init__(self, whitelist_path="os_security/whitelist.json", blacklist_path="os_security/blacklist.json"):
+        self.whitelist = self._load_json(whitelist_path)
+        self.blacklist = self._load_json(blacklist_path)
+        
+        # قائمة الرموز الممنوعة للـ Shell Injection
+        self.forbidden_shell_chars = re.compile(r'[;&|<>`$()]')
 
+    def _load_json(self, filepath):
+        if os.path.exists(filepath):
+            with open(filepath, 'r', encoding='utf-8') as f:
+                try:
+                    return json.load(f)
+                except json.JSONDecodeError:
+                    return []
+        return []
 
-def _load(name):
-    with open(_DIR / name, encoding="utf-8") as f:
-        return json.load(f)
+    def validate(self, intent_data):
+        """
+        التحقق من صحة وأمان الأمر الوارد من الـ Classifier وتسجيل المخالفات في الـ Log
+        """
+        intent = intent_data.get("intent")
+        entities = intent_data.get("entities", {})
+        target_path = entities.get("path", "")
 
+        # 1. التحقق من الـ Blacklist
+        if intent in self.blacklist:
+            error_msg = f"Intent '{intent}' is blacklisted for security reasons."
+            self._log_and_reject(intent_data, error_msg)
+            return {"status": "rejected", "error": error_msg}
 
-_WHITELIST = _load("whitelist.json")
-_BLACKLIST = _load("blacklist.json")
+        # 2. التحقق من الـ Whitelist
+        if self.whitelist and intent not in self.whitelist:
+            error_msg = f"Intent '{intent}' is not in the allowed whitelist."
+            self._log_and_reject(intent_data, error_msg)
+            return {"status": "rejected", "error": error_msg}
 
-_INTENTS = _WHITELIST["intents"]
-_APPS = set(_WHITELIST["allowed_apps"])
-_NAME_RE = re.compile(_WHITELIST["name_rule"]["regex"])
-_BLOCKED_WORDS = set(_BLACKLIST["blocked_words"])
-_BLOCKED_CHARS = _BLACKLIST["blocked_chars"]
-_BLOCKED_SEQS = _BLACKLIST["blocked_sequences"]
-_TOKEN_RE = re.compile(r"[a-z0-9_.+-]+")
-_PATH_KEYS = ("folder_name", "file_name", "destination")
+        # 3. حماية مجلد الـ Home (Path Traversal)
+        if target_path:
+            expanded_path = os.path.expanduser(target_path)
+            home_dir = os.path.expanduser("~")
+            abs_path = os.path.abspath(expanded_path)
+            
+            if not abs_path.startswith(home_dir) or ".." in target_path:
+                error_msg = f"Security Alert: Path traversal or access outside home detected in '{target_path}'."
+                self._log_and_reject(intent_data, error_msg)
+                return {"status": "rejected", "error": error_msg}
 
+        # 4. الحماية ضد رموز الـ Shell الممنوعة
+        for key, value in entities.items():
+            if isinstance(value, str) and self.forbidden_shell_chars.search(value):
+                error_msg = f"Security Alert: Forbidden shell characters detected in entity '{key}'."
+                self._log_and_reject(intent_data, error_msg)
+                return {"status": "rejected", "error": error_msg}
 
-def _result(output, status, message=""):
-    result = dict(output) if isinstance(output, dict) else {}
-    result["status"] = status
-    result["error_message"] = message
-    return result
+        # إذا اجتاز كافة الاختبارات بنجاح
+        return {"status": "approved", "error": None}
 
-
-def _blacklist_reason(value):
-    """Return a reason string if the text contains anything blacklisted, else None."""
-    lower = value.lower()
-    for ch in _BLOCKED_CHARS:
-        if ch in value:
-            return "forbidden character found"
-    for seq in _BLOCKED_SEQS:
-        if seq in lower:
-            return "forbidden sequence found: " + seq
-    for token in _TOKEN_RE.findall(lower):
-        word = token.strip(".-+_")
-        if word in _BLOCKED_WORDS:
-            return "forbidden word found: " + word
-    return None
-
-
-def _check_entity(key, value, rule):
-    """Return an error message for a bad entity, or None if it is fine."""
-    if not isinstance(value, str) or not value.strip():
-        return "missing entity: " + key
-    value = value.strip()
-    if rule == "app":
-        if value.lower() not in _APPS:
-            return "app not allowed: " + value
-    elif rule == "name":
-        if ".." in value or not _NAME_RE.match(value):
-            return "invalid name for " + key
-    elif isinstance(rule, list):
-        if value.lower() not in rule:
-            return "invalid value for " + key
-    return None
-
-
-_CONFIRM_TEXT = {
-    "delete_file": "Delete the file {file_name}?",
-    "move_file": "Move {file_name} to {destination}?",
-    "shutdown": "Shut down the computer?",
-    "reboot": "Restart the computer?",
-}
-
-
-def _confirmation_message(intent, entities):
-    template = _CONFIRM_TEXT.get(intent, "Are you sure you want to " + intent.replace("_", " ") + "?")
-    return template.format(**{k: str(v).strip() for k, v in entities.items()})
-
-
-def validate(output, home=None):
-    """Validate one output dict. `home` is only for tests; the default is the user's home."""
-    if not isinstance(output, dict):
-        return _result({}, BLOCKED, "output is not a JSON object")
-
-    intent = output.get("intent")
-    entities = output.get("entities") if output.get("entities") is not None else {}
-    text = output.get("text", "")
-
-    if not isinstance(intent, str) or not isinstance(entities, dict):
-        return _result(output, BLOCKED, "malformed output")
-
-    # 1. blacklist: original text and every entity value (and intent name itself)
-    to_scan = [intent]
-    if isinstance(text, str):
-        to_scan.append(text)
-    for value in entities.values():
-        if not isinstance(value, str):
-            return _result(output, BLOCKED, "entity values must be strings")
-        to_scan.append(value)
-    for item in to_scan:
-        reason = _blacklist_reason(item)
-        if reason:
-            return _result(output, BLOCKED, reason)
-
-    # 2. unknown intent is never executed
-    if intent == "unknown":
-        return _result(output, FAILED, "command not understood")
-
-    # 3. whitelist
-    spec = _INTENTS.get(intent)
-    if spec is None:
-        return _result(output, BLOCKED, "intent not in whitelist: " + intent)
-
-    # 4. entities
-    for key, rule in spec["entities"].items():
-        problem = _check_entity(key, entities.get(key), rule)
-        if problem:
-            return _result(output, BLOCKED, problem)
-
-    # 5. paths must stay inside home (realpath also resolves symlinks)
-    home_real = os.path.realpath(home or os.path.expanduser("~"))
-    for key in _PATH_KEYS:
-        if key in spec["entities"]:
-            real = os.path.realpath(os.path.join(home_real, entities[key].strip()))
-            if os.path.commonpath([home_real, real]) != home_real or real == home_real:
-                return _result(output, BLOCKED, "path is outside the home folder")
-
-    # 6. confirmation
-    if spec["confirm"]:
-        result = _result(output, NEEDS_CONFIRMATION)
-        result["confirmation_message"] = _confirmation_message(intent, entities)
-        return result
-
-    return _result(output, PENDING)
+    def _log_and_reject(self, intent_data, error_msg):
+        """
+        دالة داخلية لتسجيل الأمر المرفوض في سجلات الأمان
+        """
+        logging.warning(f"Blocked Intent Data: {intent_data} | Reason: {error_msg}")
