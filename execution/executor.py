@@ -1,5 +1,4 @@
-"""Week 2 executor for the six agreed basic intents.
-
+"""
 Input/output use the shared AI/GUI JSON fields:
 text, intent, confidence, entities, status, error_message.
 All subprocess calls use argument lists and shell=False.
@@ -17,17 +16,25 @@ ALLOWED_APPS = {
 }
 
 
-def _result(command: dict[str, Any], status: str, error_message: str | None = None) -> dict[str, Any]:
+def _result(
+    command: dict[str, Any],
+    status: str,
+    error_message: str | None = None,
+    entities_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return the command in the shared JSON contract with an updated status."""
-    result = {
+    raw_entities = command.get("entities")
+    entities = dict(raw_entities) if isinstance(raw_entities, dict) else {}
+    if entities_override:
+        entities.update(entities_override)
+    return {
         "text": command.get("text", ""),
         "intent": command.get("intent", "unknown"),
         "confidence": command.get("confidence", 0.0),
-        "entities": command.get("entities", {}),
+        "entities": entities,
         "status": status,
         "error_message": error_message,
     }
-    return result
 
 
 def execute(command: dict[str, Any]) -> dict[str, Any]:
@@ -47,20 +54,30 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(entities, dict):
         return _result(command, "failed", "The entities field must be an object.")
 
-    argv: list[str]
     if intent == "open_app":
         app_name = entities.get("app_name")
         executable = ALLOWED_APPS.get(app_name)
         if executable is None:
             return _result(command, "blocked_security", "Application is not in the allowed app list.")
-        argv = [executable]
+        try:
+            subprocess.Popen(
+                [executable],
+                shell=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return _result(command, "failed", str(exc))
+        return _result(command, "executed", None)
 
-    elif intent == "close_app":
+    argv: list[str]
+    if intent == "close_app":
         app_name = entities.get("app_name")
         process_name = ALLOWED_APPS.get(app_name)
         if process_name is None:
             return _result(command, "blocked_security", "Application is not in the allowed app list.")
-        argv = ["pkill", "-x", process_name]
+        argv = ["pkill", "-f", process_name]
 
     elif intent == "time":
         argv = ["date"]
@@ -90,11 +107,8 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
         return _result(command, "failed", str(exc))
 
     output = (completed.stdout or completed.stderr or "").strip()
-    result = _result(
-        command,
-        "executed" if completed.returncode == 0 else "failed",
-        None if completed.returncode == 0 else (output or "Command returned an error."),
-    )
-    # The GUI can display output via the agreed error_message field only for errors;
-    # successful commands keep error_message null as specified by the shared schema.
-    return result
+    if completed.returncode != 0:
+        return _result(command, "failed", output or "Command returned an error.")
+
+    extra_entities = {"output": output} if output else None
+    return _result(command, "executed", None, extra_entities)
