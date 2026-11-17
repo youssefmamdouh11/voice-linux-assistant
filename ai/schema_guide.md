@@ -18,14 +18,14 @@ The system officially standardizes **19 Intents** to prevent any naming conflict
 
 | Category | Supported Intents | Requires Confirmation (`needs_confirmation`) |
 | :--- | :--- | :---: |
-| **App Management** | `open_app`, `close_app`, `firefox`, `chrome`, `gedit`, `terminal`, `nautilus`, `calculator`, `vlc` | `false` |
+| **App & System Management** | `open_app`, `close_app`, `firefox`, `chrome`, `gedit`, `terminal`, `nautilus`, `calculator`, `vlc` | `false` |
 | **File & Folder Operations** | `open_file`, `close_file`, `open_folder`, `close_folder` | `false` |
 | **System Info & Utilities** | `time`, `disk`, `memory`, `screenshot` | `false` |
 | **Sensitive / Dangerous Commands** | `delete_file`, `lock_screen` | `true` |
 
 ---
 
-## 3. Standard JSON Payload Example
+## 3. Standard JSON Payload Example (With 19 Intents Support)
 ```json
 {
   "text": "delete test file",
