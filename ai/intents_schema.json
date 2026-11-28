@@ -3,61 +3,43 @@
   "title": "VoiceCommandSchema",
   "type": "object",
   "properties": {
-    "text": {
-      "type": "string"
-    },
+    "text": { "type": "string" },
     "intent": {
       "type": "string",
       "enum": [
-      "open_app",
-        "close_app",
-        "time",
-        "disk",
-        "memory",
-        "screenshot",
-        "calculator",
-        "terminal",
-        "nautilus",
-        "gedit",
-        "vlc",
-        "firefox",
-        "chrome",
-        "lock_screen",
-        "open_file",
-        "close_file",
-        "open_folder",
-        "close_folder",
-        "delete_file"
+        "open_app", "close_app",
+        "open_folder", "create_folder", "list_files", "current_dir",
+        "open_file", "create_file", "copy_file", "move_file", "delete_file",
+        "show_time", "disk_usage", "memory_usage", "screenshot",
+        "volume_up", "volume_down", "adjust_volume",
+        "lock_screen", "shutdown", "reboot",
+        "unknown",
+        "time", "disk", "memory", "calculator", "terminal", "nautilus", "gedit", "vlc", "firefox", "chrome",
+        "close_file", "close_folder"
       ]
     },
-    "confidence": {
-      "type": "number",
-      "minimum": 0.0,
-      "maximum": 1.0
-    },
+    "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
     "entities": {
       "type": "object",
       "properties": {
         "app_name": { "type": ["string", "null"] },
         "folder_name": { "type": ["string", "null"] },
         "file_name": { "type": ["string", "null"] },
+        "destination": { "type": ["string", "null"] },
         "path": { "type": ["string", "null"] },
         "action": { "type": ["string", "null"] },
         "value": { "type": ["integer", "null"] },
-        "target": { "type": ["string", "null"] }
+        "target": { "type": ["string", "null"] },
+        "output": { "type": ["string", "null"] }
       },
       "additionalProperties": false
     },
     "status": {
       "type": "string",
-      "enum": ["pending", "executed", "blocked_security", "failed"]
+      "enum": ["pending", "executed", "blocked_security", "failed", "needs_confirmation"]
     },
-    "needs_confirmation": {
-      "type": "boolean"
-    },
-    "error_message": {
-      "type": ["string", "null"]
-    }
+    "needs_confirmation": { "type": "boolean" },
+    "error_message": { "type": ["string", "null"] }
   },
   "required": ["text", "intent", "confidence", "entities"]
 }
