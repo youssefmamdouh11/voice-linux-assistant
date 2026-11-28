@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 import tkinter as tk
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -188,6 +189,41 @@ def cycle():
     render(data, run_executor=True)
 
 
+start_handler = None  # set by main.py: a function that listens and returns the result JSON
+
+
+def set_start_handler(fn):
+    """Connect the Start button to the live pipeline (main.voice_command_for_gui)."""
+    global start_handler
+    start_handler = fn
+    btn.config(text="Start Listening")
+
+
+def _finish_listening(data):
+    btn.config(state="normal", text="Start Listening")
+    render(data, run_executor=False)
+
+
+def start_listening():
+    """Button handler. With a pipeline connected it records in a thread so the window never freezes."""
+    if start_handler is None:
+        cycle()  # demo mode (no pipeline connected)
+        return
+    btn.config(state="disabled", text="Listening...")
+    result_var.set("Listening... speak now")
+    result_label.config(fg=STATUS_COLORS["pending"])
+
+    def worker():
+        try:
+            data = start_handler()
+        except Exception as exc:  # never crash the window
+            data = {"text": "", "intent": "unknown", "confidence": 0.0, "entities": {},
+                    "status": "failed", "error_message": str(exc)}
+        root.after(0, lambda: _finish_listening(data))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
 root = tk.Tk()
 root.title("Voice Assistant - OS Execution")
 root.geometry("420x540")
@@ -214,7 +250,7 @@ result_label = tk.Label(result_frame, textvariable=result_var, anchor="w",
                         font=("Arial", 10, "bold"), fg=DEFAULT_COLOR)
 result_label.pack(fill="x", padx=8, pady=6)
 
-btn = tk.Button(root, text="Start / Next Command", command=cycle,
+btn = tk.Button(root, text="Start / Next Command", command=start_listening,
                 bg="#1565c0", fg="white", font=("Arial", 10, "bold"), pady=4)
 btn.pack(pady=16)
 
