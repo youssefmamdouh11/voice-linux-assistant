@@ -1,154 +1,151 @@
-import re
-import json
+
+"""Intent classifier: TF-IDF + Logistic Regression + rule-based entities (AI team).
+
+classify_intent(text) -> dict with intent, confidence, entities, status, error_message.
+
+* The model trains itself from ai/dataset/commands.csv the first time it is used (about a second,
+  no model file to commit). Rebuild or extend the dataset with:  python ai/train_intent.py --build
+* A low-confidence prediction becomes "unknown" (plan: confidence threshold).
+* If scikit-learn is missing the classifier still returns "unknown" instead of crashing.
+"""
+import csv
+import logging
+import os
+import sys
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+try:
+    from ai.entity_extractor import extract_entities, normalize
+except ImportError:  # run from inside ai/
+    from entity_extractor import extract_entities, normalize
+
+logger = logging.getLogger(__name__)
+
+DATASET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset", "commands.csv")
+CONFIDENCE_THRESHOLD = 0.20  # below this the sentence is treated as unknown
+
+NEEDS_CONFIRMATION = {"delete_file", "move_file", "shutdown", "reboot", "lock_screen"}
+REQUIRED_ENTITY = {
+    "open_app": ("app_name", "application name"),
+    "close_app": ("app_name", "application name"),
+    "create_folder": ("folder_name", "folder name"),
+    "create_file": ("file_name", "file name"),
+    "open_file": ("file_name", "file name"),
+    "delete_file": ("file_name", "file name"),
+    "copy_file": ("file_name", "file name"),
+    "move_file": ("file_name", "file name"),
+}
+
+_model = None
+
+
+def _load_rows(path=DATASET):
+    with open(path, newline="", encoding="utf-8") as f:
+        return [(normalize(r["text"]), r["intent"].strip()) for r in csv.DictReader(f) if r.get("text") and r.get("intent")]
+
+
+def _make_model():
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline, make_union
+
+    # word n-grams + character n-grams: the character part tolerates Whisper spelling slips
+    # such as "fire fox" or "screen shot".
+    features = make_union(
+        TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True),
+        TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), sublinear_tf=True),
+    )
+    return make_pipeline(features, LogisticRegression(C=50, max_iter=3000))
+
+
+def get_model():
+    """Train once, reuse afterwards."""
+    global _model
+    if _model is None:
+        rows = _load_rows()
+        model = _make_model()
+        model.fit([t for t, _ in rows], [i for _, i in rows])
+        _model = model
+    return _model
+
+
+def predict_intent(text: str):
+    """Return (intent, confidence) for one sentence."""
+    clean = normalize(text)
+    if not clean:
+        return "unknown", 0.0
+    model = get_model()
+    probabilities = model.predict_proba([clean])[0]
+    best = int(probabilities.argmax())
+    intent, confidence = str(model.classes_[best]), float(probabilities[best])
+    if confidence < CONFIDENCE_THRESHOLD:
+        return "unknown", confidence
+    return intent, confidence
+
 
 def classify_intent(text):
-    text = text.lower().strip()
-    
-    if any(k in text for k in ["open app", "launch", "start", "run", "open"]):
-        if "folder" in text:
-            folder_match = re.search(r'folder\s+(\w+)', text)
-            folder_name = folder_match.group(1) if folder_match else "home"
-            return {
-                "intent": "open_folder",
-                "entities": {"folder_name": folder_name},
-                "status": "pending",
-                "error_message": None
-            }
-        else:
-            app_match = re.search(r'(firefox|gedit|terminal|nautilus|calculator|vlc)', text)
-            app_name = app_match.group(1) if app_match else "unknown"
-            return {
-                "intent": "open_app",
-                "entities": {"app_name": app_name},
-                "status": "pending",
-                "error_message": None
-            }
-    elif "list" in text or "show files" in text or "display files" in text:
-        return {
-            "intent": "list_files",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "current dir" in text or "pwd" in text or "where am i" in text or "path" in text:
-        return {
-            "intent": "current_dir",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "folder" in text and ("create" in text or "make" in text or "new" in text):
-        folder_match = re.search(r'(?:folder|directory)\s+(\w+)', text)
-        folder_name = folder_match.group(1) if folder_match else "new_folder"
-        return {
-            "intent": "create_folder",
-            "entities": {"folder_name": folder_name},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "file" in text and ("create" in text or "make" in text or "touch" in text):
-        file_match = re.search(r'file\s+([\w\.]+)', text)
-        file_name = file_match.group(1) if file_match else "new_file.txt"
-        return {
-            "intent": "create_file",
-            "entities": {"file_name": file_name},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "copy" in text or "duplicate" in text:
-        file_match = re.search(r'file\s+([\w\.]+)', text)
-        file_name = file_match.group(1) if file_match else "sample.txt"
-        return {
-            "intent": "copy_file",
-            "entities": {"file_name": file_name},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "move" in text or "relocate" in text or "transfer" in text:
-        file_match = re.search(r'file\s+([\w\.]+)', text)
-        file_name = file_match.group(1) if file_match else "sample.txt"
-        return {
-            "intent": "move_file",
-            "entities": {"file_name": file_name},
-            "status": "pending",
-            "error_message": None
-        }
-    elif ("delete" in text or "remove" in text or "erase" in text) and "folder" not in text:
-        file_match = re.search(r'file\s+([\w\.]+)', text)
-        file_name = file_match.group(1) if file_match else "sample.txt"
-        return {
-            "intent": "delete_file",
-            "entities": {"file_name": file_name},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "time" in text or "clock" in text:
-        return {
-            "intent": "show_time",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "volume up" in text or "increase volume" in text or "raise" in text:
-        return {
-            "intent": "volume_up",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "volume down" in text or "decrease volume" in text or "lower" in text or "turn down" in text:
-        return {
-            "intent": "volume_down",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "disk" in text or "storage" in text or "space" in text:
-        return {
-            "intent": "disk_usage",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "memory" in text or "ram" in text:
-        return {
-            "intent": "memory_usage",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "screenshot" in text or "capture" in text or "snapshot" in text:
-        return {
-            "intent": "screenshot",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "lock" in text:
-        return {
-            "intent": "lock_screen",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "shutdown" in text or "turn off" in text or "power off" in text:
-        return {
-            "intent": "shutdown",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    elif "reboot" in text or "restart" in text:
-        return {
-            "intent": "reboot",
-            "entities": {},
-            "status": "pending",
-            "error_message": None
-        }
-    else:
-        return {
-            "intent": "unknown",
-            "entities": {},
-            "status": "failed",
-            "error_message": "Command not recognized or unsupported intent."
-        }
+    """Main entry point used by ai/parser.py."""
+    text = (text or "").strip()
+    result = {"text": text, "intent": "unknown", "confidence": 0.0, "entities": {},
+              "status": "failed", "error_message": "Command not recognized"}
+    if not text:
+        result["error_message"] = "No speech detected"
+        return result
+    try:
+        intent, confidence = predict_intent(text)
+    except Exception:
+        logger.exception("classifier failed")
+        return result
+
+    result["confidence"] = round(confidence, 3)
+    if intent == "unknown":
+        return result
+
+    entities = extract_entities(text, intent)
+    result.update(intent=intent, entities=entities, status="pending", error_message=None)
+    result["needs_confirmation"] = intent in NEEDS_CONFIRMATION
+
+    required = REQUIRED_ENTITY.get(intent)
+    if required and not entities.get(required[0]):
+        result["status"] = "failed"
+        result["error_message"] = f"Missing {required[1]}. Please say it again with the name."
+    elif intent == "move_file" and not entities.get("destination"):
+        result["status"] = "failed"
+        result["error_message"] = "Missing destination folder."
+    elif intent == "copy_file" and not entities.get("destination"):
+        result["status"] = "failed"
+        result["error_message"] = "Missing destination folder."
+    elif intent == "adjust_volume" and not entities:
+        result["status"] = "failed"
+        result["error_message"] = "Please say a volume level, for example: set volume to 50."
+    return result
+
+
+def evaluate():
+    """Accuracy numbers for the report: 5-fold cross-validation and the held-out sentences."""
+    from sklearn.model_selection import cross_val_score
+
+    try:
+        from ai.train_intent import HELD_OUT
+    except ImportError:
+        from train_intent import HELD_OUT
+
+    rows = _load_rows()
+    texts, labels = [t for t, _ in rows], [i for _, i in rows]
+    cv = float(cross_val_score(_make_model(), texts, labels, cv=5).mean())
+    mistakes = []
+    for text, expected in HELD_OUT:
+        got, _ = predict_intent(text)
+        if got != expected:
+            mistakes.append((text, expected, got))
+    total = len(HELD_OUT)
+    return {"rows": len(rows), "cv_accuracy": cv, "held_out_total": total,
+            "held_out_accuracy": (total - len(mistakes)) / total, "held_out_mistakes": mistakes}
+
+
+if __name__ == "__main__":
+    import json
+
+    for sample in ("open firefox", "what time is it", "delete file notes.txt"):
+        print(json.dumps(classify_intent(sample), indent=2))
