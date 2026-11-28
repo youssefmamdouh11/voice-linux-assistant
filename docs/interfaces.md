@@ -36,3 +36,24 @@ Function: `execute(command)`
 - Validates incoming command JSON against security rules (`whitelist.json` and `blacklist.json`).
 - Prevents forbidden shell operators (`;&|><$` and backticks) and path traversal outside user home directory.
 - Returns `status: "blocked_security"` when security violations are detected.
+
+## Final update: voice, parser and security (Linux Helwan)
+
+**Voice entry points**
+- `speech.listen_and_transcribe(device=None) -> str`: records until silence, transcribes with Whisper, returns cleaned lowercase text or `""`.
+- `speech.wake_word.wait_for_wake_word()` waits for "hey linux". `speech.wake_word.push_to_talk()` is the fallback (press Enter).
+
+**AI**
+- `ai.parser.parse_voice_command(text) -> dict` always returns the shared fields (text, intent, confidence, entities, status, error_message, needs_confirmation).
+- The approved intents, entity keys and status values are listed in `ai/schema_guide.md` and `ai/intents_schema.json`.
+- Low confidence (below 0.20) becomes `unknown`.
+
+**Security (`os_security/validator.py`)**
+- `CommandValidator.validate_text(text)` checks the raw sentence (bulk delete, sudo, chmod, shell characters ...). Result: `approved` or `rejected`.
+- `CommandValidator.validate(parsed)` checks the intent, entities, app list and paths. Result: `approved` or `rejected` with an `error`.
+- Blacklist words match whole words only, so names such as `results.txt` and `address` are allowed.
+
+**Pipeline (`main.py`)**
+1. `check_command(text)` -> (parsed, verdict): sentence check, classifier, intent check.
+2. `process_text_command(text, confirmed=False)` runs `execute()` only when the verdict is `ok`.
+3. A `rejected` result becomes `status: "blocked_security"` with the reason in `error_message`.
