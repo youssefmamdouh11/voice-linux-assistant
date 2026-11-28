@@ -1,30 +1,24 @@
-mport os
-import subprocess
+"""Compatibility wrapper (Speech & Audio team).
+
+run_pipeline() records one command, transcribes it with Whisper and returns
+    {"status": "ok" | "no_speech", "text": "<cleaned lowercase text>"}
+The real work is done by speech.listen_and_transcribe() (audio_capture.py + stt_whisper.py).
+"""
+import os
 import sys
 
-from stt_whisper import transcribe_audio
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-AUDIO_FILE = os.path.join(BASE_DIR, "test.wave")
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def run_pipeline():
-    if os.path.exists(AUDIO_FILE):
-        os.remove(AUDIO_FILE)
+def run_pipeline(device=None) -> dict:
+    from speech import listen_and_transcribe
 
-    subprocess.run([sys.executable, "audio_capture.py"], cwd=BASE_DIR)
-
-    if not os.path.exists(AUDIO_FILE):
-        return {"status": "no speech", "text": ""}
-
-    text = transcribe_audio(AUDIO_FILE).lower()
-
-    if text.strip(" .!?") in ("you", "thank you", "thanks"):
-        text = ""
-
-    return {"status": "ok" if text else "empty_text", "text": text}
-
+    text = listen_and_transcribe(device)
+    if not text:
+        return {"status": "no_speech", "text": ""}
+    return {"status": "ok", "text": text}
 
 
 if __name__ == "__main__":
+    print("Speak now ...")
     print(run_pipeline())
