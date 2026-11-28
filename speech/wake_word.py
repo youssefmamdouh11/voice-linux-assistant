@@ -1,4 +1,14 @@
-# Module placeholderimport difflib
+"""Wake word ("hey linux") and the push-to-talk fallback (Speech & Audio team).
+
+wait_for_wake_word()  blocks until the wake phrase is heard, then returns True.
+push_to_talk()        waits for Enter (the fallback the plan allows if the wake word is unreliable).
+is_wake_phrase(text)  True if the text sounds like the wake phrase (tolerates Whisper spelling slips).
+
+How it works (offline, no extra library): record a short clip, transcribe it with the local Whisper
+model, and look for the phrase. It is slower than a dedicated detector such as openWakeWord, but it
+needs nothing else installed. Use push-to-talk in a noisy room.
+"""
+import difflib
 import logging
 import re
 

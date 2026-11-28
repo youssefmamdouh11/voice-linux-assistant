@@ -1,4 +1,3 @@
-
 """Intent classifier: TF-IDF + Logistic Regression + rule-based entities (AI team).
 
 classify_intent(text) -> dict with intent, confidence, entities, status, error_message.
@@ -41,8 +40,19 @@ _model = None
 
 
 def _load_rows(path=DATASET):
-    with open(path, newline="", encoding="utf-8") as f:
-        return [(normalize(r["text"]), r["intent"].strip()) for r in csv.DictReader(f) if r.get("text") and r.get("intent")]
+    """Read commands.csv. Works with comma OR tab separated files (Excel and web editors often convert)."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        header = f.readline()
+        f.seek(0)
+        delimiter = "\t" if "\t" in header else ","
+        rows = []
+        for r in csv.DictReader(f, delimiter=delimiter):
+            text, intent = (r.get("text") or "").strip(), (r.get("intent") or "").strip()
+            if text and intent:
+                rows.append((normalize(text), intent))
+    if not rows:
+        raise ValueError("commands.csv has no rows. Expected the columns: text,intent")
+    return rows
 
 
 def _make_model():

@@ -1,4 +1,24 @@
-# Module placeholderimport argparse
+"""WEEK 3 - Speech & Audio: Speech-to-Text with local Whisper.
+
+Save as:  speech/stt_whisper.py   (this is the file the other teams import)
+
+Public API:
+    transcribe(wav_path)  -> str   # text from a 16 kHz mono WAV file
+    transcribe_audio(arr) -> str   # text from a numpy array (for listen_and_transcribe)
+
+Project rules:
+  * Never crash: on any failure return "" (the AI team maps "" to UNKNOWN).
+  * Output is cleaned: lowercase, no punctuation, e.g. "open chrome".
+  * The model is loaded ONCE and reused.
+
+Command line (from the repo ROOT):
+    python speech/stt_whisper.py transcribe some_clip.wav
+    python speech/stt_whisper.py evaluate                      # WER / exact match per speaker
+    WHISPER_MODEL=small python speech/stt_whisper.py evaluate  # try another model size
+    python speech/stt_whisper.py selftest                      # quick tests, no model needed
+    pytest speech/stt_whisper.py -v                            # same tests with pytest
+"""
+import argparse
 import csv
 import logging
 import os
@@ -204,4 +224,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
