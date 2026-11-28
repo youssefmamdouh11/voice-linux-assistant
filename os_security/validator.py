@@ -27,6 +27,17 @@ ALLOWED_APP_NAMES = {
 }
 
 
+# Phrases that are never allowed in a spoken command (checked on the raw sentence).
+DANGEROUS_TEXT_PATTERNS = (
+    r"\bdelete\s+(everything|all|every|the\s+whole|my\s+whole)\b",
+    r"\b(remove|erase|wipe|destroy)\s+(everything|all|every)\b",
+    r"\b(delete|remove|erase|wipe)\b.*\b(home|root|system|boot)\b",
+    r"\bformat\b", r"\bwipe\b", r"\bfork\s*bomb\b",
+    r"\bpasswd\b", r"\bshadow\s+file\b", r"/etc\b", r"\.\./",
+    r"\bchmod\b", r"\bssh\b", r"\bmkfs\b", r"\bpermissions?\b", r"\b777\b",
+)
+
+
 class CommandValidator:
     def __init__(self, whitelist_path=None, blacklist_path=None):
         wl_path = whitelist_path or os.path.join(BASE_DIR, "whitelist.json")
@@ -62,6 +73,36 @@ class CommandValidator:
             return set(self.blacklist)
         return set()
 
+    def _contains_blacklisted(self, value, blacklisted):
+        """Match whole words only, so 'su' does not block 'results' and 'dd' does not block 'address'."""
+        low = value.lower()
+        for item in blacklisted:
+            item = str(item).lower().strip()
+            if item and re.search(r"(?<![a-z0-9_])" + re.escape(item) + r"(?![a-z0-9_])", low):
+                return True
+        return False
+
+    def validate_text(self, text):
+        """Check the raw sentence BEFORE it is classified.
+        Blocks bulk deletes and injection phrases such as 'delete everything in my home folder'."""
+        if not isinstance(text, str):
+            return {"status": "rejected", "error": "Invalid command format."}
+        low = text.lower()
+        reason = None
+        if self.forbidden_shell_chars.search(text):
+            reason = "Security Alert: forbidden shell characters detected in the sentence."
+        elif self._contains_blacklisted(low, self._get_blacklisted_items()):
+            reason = "Security Alert: a blacklisted command was found in the sentence."
+        else:
+            for pattern in DANGEROUS_TEXT_PATTERNS:
+                if re.search(pattern, low):
+                    reason = "Security Alert: this request is dangerous and was blocked."
+                    break
+        if reason:
+            self._log_and_reject({"text": text}, reason)
+            return {"status": "rejected", "error": reason}
+        return {"status": "approved", "error": None}
+
     def validate(self, intent_data):
         if not isinstance(intent_data, dict):
             return {"status": "rejected", "error": "Invalid command format."}
@@ -85,14 +126,14 @@ class CommandValidator:
 
         for key, value in entities.items():
             if isinstance(value, str):
-                if self.forbidden_shell_chars.search(value) or any(
-                    pat in value for pat in blacklisted
+                if self.forbidden_shell_chars.search(value) or self._contains_blacklisted(
+                    value, blacklisted
                 ):
                     error_msg = f"Security Alert: Forbidden shell characters detected in entity '{key}'."
                     self._log_and_reject(intent_data, error_msg)
                     return {"status": "rejected", "error": error_msg}
 
-        for path_key in ("path", "file_name", "folder_name", "src", "dst", "target"):
+        for path_key in ("path", "file_name", "folder_name", "destination", "src", "dst", "target"):
             target_path = entities.get(path_key, "")
             if isinstance(target_path, str) and target_path.strip():
                 raw_p = target_path.strip()
