@@ -25,7 +25,7 @@ The first run downloads the Whisper model once (about 150 MB for `base`). After 
 
 | Command | What it does |
 |---|---|
-| `python main.py` | Opens the modern PyQt5 **Obsidian Aurora** Dark/Light GUI (animated 3D Glowing Voice Orb + Waveform, Spotlight Command Bar, Quick Pills, 4-stage Pipeline Inspector, History Log). |
+| `python main.py` | Opens the clean minimalist PyQt5 GUI following `docs/gui_wireframe.drawio.png` (`Start Listening`, typed command bar, `Text`, `Intent`, `Result`, `History`, Dark/Light theme). |
 | `python main.py --demo` | Opens the GUI and runs the first demo command automatically. |
 | `python main.py --text "open firefox"` | Runs one typed command in the terminal (no microphone). |
 | `python main.py --text "what time is it" --json` | Runs one typed command and prints raw JSON output. |

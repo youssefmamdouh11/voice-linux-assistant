@@ -14,10 +14,10 @@ Run on **Ubuntu 22.04 LTS (WSL2, Python 3.10.12)** against branch `feature/execu
 | `tests/test_speech.py` | 6 | Silence detection logic, text cleanup, wake phrase, wake word loop, pipeline wrapper (fake audio) |
 | `tests/test_validator.py` | script | 30 attack payloads against the validator: **30 of 30 blocked (100.00%)** |
 
-## GUI Verification (PyQt5 Obsidian Aurora on Ubuntu 22.04 WSLg Wayland)
+## GUI Verification (PyQt5 Minimal Wireframe UI on Ubuntu 22.04 WSLg Wayland)
 
-- Modern PyQt5 **Obsidian Aurora** Dark / Pearl Light GUI (`VoiceAssistantWindow` with custom 60-FPS `QPainter` 3D Glowing Voice Orb + 28-bar reactive waveform) instantiated and visually verified via rendered PNG previews (Dark Mode, Listening State, Light Mode) on Ubuntu 22.04 LTS.
-- Verified live rendering of executed (`date`, `free -h`, `df -h`, `open firefox`) and security-blocked (`delete everything in my home folder`) commands, live session counters, clickable Command History cards, Dark/Light theme switching, and offline Whisper + microphone bridge readiness.
+- Clean single-column PyQt5 GUI (`VoiceAssistantWindow`) strictly following the team-agreed wireframe (`docs/gui_wireframe.drawio.png`: `Start` -> `Text` -> `Intent` -> `Result`) was rendered and visually verified in both Dark and Light themes on Ubuntu 22.04 LTS.
+- Verified live rendering of executed (`date`, `free -h`, `df -h`, `open firefox`) and security-blocked commands, History viewer dialog, Confirmation modal, and live WSL2 auto-mic selection (`Microphone Array`, 48 kHz 4-ch -> 16 kHz mono callback stream) wired into local offline Whisper `base`.
 
 ## Intent classifier (TF-IDF + Logistic Regression)
 

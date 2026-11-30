@@ -73,27 +73,108 @@ _WSL_WIN_PYTHON: str | None = None
 _WSL_WIN_PYTHON_CHECKED: bool = False
 
 _WSL_CAPTURE_SNIPPET = r"""
-import collections, sys, wave, numpy as np, sounddevice as sd
-wav_out = sys.argv[1]
-SR, FRAME_MS = 16000, 30
-FRAME_N = SR * FRAME_MS // 1000
-calib_n, start_n, end_n, pre_n = 10, 3, 26, 10
-max_frames, timeout_frames = int(8.0 * 1000 / FRAME_MS), int(6.0 * 1000 / FRAME_MS)
+import collections, queue, sys, wave, numpy as np, sounddevice as sd
 
-def rms(f):
-    x = f.astype(np.float32) / 32768.0
-    return float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+wav_out = sys.argv[1]
+TARGET_SR = 16000
+
+
+def to_mono(chunk):
+    arr = chunk.astype(np.float32)
+    return arr.mean(axis=1) if arr.ndim > 1 and arr.shape[1] > 1 else arr.reshape(-1)
+
+
+def resample_to_16k(mono_f32, sr):
+    if sr == TARGET_SR or mono_f32.size == 0:
+        return mono_f32
+    if sr % TARGET_SR == 0:
+        step = sr // TARGET_SR
+        n = (mono_f32.size // step) * step
+        return mono_f32[:n].reshape(-1, step).mean(axis=1)
+    out_len = max(1, int(round(mono_f32.size * TARGET_SR / sr)))
+    x_old = np.linspace(0.0, 1.0, mono_f32.size, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, out_len, endpoint=False)
+    return np.interp(x_new, x_old, mono_f32).astype(np.float32)
+
+
+def rms(x):
+    return float(np.sqrt(np.mean((x / 32768.0) ** 2))) if x.size else 0.0
+
+
+def pick_live_input_device():
+    devices = sd.query_devices()
+    order = []
+    try:
+        default_in = sd.default.device[0]
+        if isinstance(default_in, int) and default_in >= 0:
+            order.append(default_in)
+    except Exception:
+        pass
+
+    for idx, d in enumerate(devices):
+        if d["max_input_channels"] <= 0 or idx in order:
+            continue
+        name = d["name"].lower()
+        if "stereo mix" in name or "pc speaker" in name or "loopback" in name:
+            continue
+        if "array" in name:
+            order.insert(1 if order else 0, idx)
+        else:
+            order.append(idx)
+
+    best = None
+    best_peak = -1.0
+    for idx in order:
+        d = devices[idx]
+        sr = int(d["default_samplerate"] or 16000)
+        ch = min(int(d["max_input_channels"]), 4)
+        try:
+            probe = sd.rec(int(0.18 * sr), samplerate=sr, channels=ch, dtype="int16", device=idx)
+            sd.wait()
+            m = to_mono(probe)
+            peak = float(np.max(np.abs(m))) if m.size else 0.0
+            if peak > 15.0:
+                return idx, sr, ch, d["name"]
+            if peak > best_peak:
+                best_peak = peak
+                best = (idx, sr, ch, d["name"])
+        except Exception:
+            continue
+    return best
+
+
+picked = pick_live_input_device()
+if picked is None:
+    sys.stderr.write("No working input microphone found.\n")
+    sys.exit(2)
+
+dev_idx, dev_sr, dev_ch, dev_name = picked
+sys.stderr.write(f"[MIC] Using device [{dev_idx}] {dev_name} ({dev_sr}Hz, {dev_ch}ch)\n")
+
+FRAME_MS = 30
+FRAME_N = max(1, dev_sr * FRAME_MS // 1000)
+calib_n, start_n, end_n, pre_n = 5, 2, 30, 14
+max_frames = int(7.5 * 1000 / FRAME_MS)
+timeout_frames = int(5.5 * 1000 / FRAME_MS)
+
+q = queue.Queue()
+
+def _cb(indata, frames, time_info, status):
+    q.put(indata.copy())
 
 collected = []
-with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME_N) as stream:
-    calib = [stream.read(FRAME_N)[0].reshape(-1) for _ in range(calib_n)]
+all_fallback = []
+with sd.InputStream(device=dev_idx, samplerate=dev_sr, channels=dev_ch, dtype="int16", blocksize=FRAME_N, callback=_cb):
+    calib = [to_mono(q.get(timeout=3.0)) for _ in range(calib_n)]
     noise = float(np.median([rms(f) for f in calib]))
-    thresh = max(0.01, noise * 3.0)
+    thresh = max(0.0025, min(noise, 0.015) * 2.0)
     pre = collections.deque(maxlen=pre_n)
     loud = silent = waited = 0
     started = False
     while True:
-        frame = stream.read(FRAME_N)[0].reshape(-1)
+        frame = to_mono(q.get(timeout=3.0))
+        if len(all_fallback) < int(4.5 * 1000 / FRAME_MS):
+            all_fallback.append(frame)
         is_loud = rms(frame) >= thresh
         if not started:
             pre.append(frame)
@@ -112,11 +193,28 @@ with sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME_N)
                     collected = collected[:-end_n]
                 break
 
-audio = np.concatenate(collected) if collected else np.zeros(0, dtype=np.int16)
+if not collected and all_fallback:
+    # Fallback for soft speakers: let Whisper's built-in no_speech_prob judge if real speech occurred.
+    raw_fb = np.concatenate(all_fallback)
+    if rms(raw_fb) >= 0.0012:
+        collected = all_fallback
+
+if collected:
+    mono_native = np.concatenate(collected)
+    mono_16k = resample_to_16k(mono_native, dev_sr)
+    peak = float(np.max(np.abs(mono_16k)))
+    if 0.0 < peak < 14000.0:
+        gain = min(10.0, 22000.0 / peak)
+        mono_16k = np.clip(mono_16k * gain, -32767.0, 32767.0)
+    audio = mono_16k.astype(np.int16)
+else:
+    audio = np.zeros(0, dtype=np.int16)
+
+sys.stderr.write(f"[MIC] noise={noise:.5f} thresh={thresh:.5f} samples16k={audio.size}\n")
 with wave.open(wav_out, "wb") as wf:
     wf.setnchannels(1)
     wf.setsampwidth(2)
-    wf.setframerate(SR)
+    wf.setframerate(TARGET_SR)
     wf.writeframes(audio.tobytes())
 """
 
