@@ -496,3 +496,38 @@ def test_30_command_end_to_end_sheet() -> None:
     ):
         r = process_text_command(text)
         assert r["status"] == "failed", (text, r)
+
+
+def test_conversational_natural_speech_and_security() -> None:
+    """Verify natural conversational phrases map safely without weakening security."""
+    from main import check_command
+
+    natural_cases = [
+        ("hey can you let me browse the internet", "open_app", "firefox"),
+        ("I need to do some math please", "open_app", "calculator"),
+        ("I want to write some notes", "open_app", "gedit"),
+        ("I want to watch a movie", "open_app", "vlc"),
+        ("give me a shell right now", "open_app", "terminal"),
+        ("how full is my hard drive", "disk_usage", None),
+        ("is my ram full", "memory_usage", None),
+        ("louder please", "volume_up", None),
+        ("bring the sound back", "adjust_volume", None),
+        ("turn off the laptop", "shutdown", None),
+    ]
+    for spoken, expected_intent, expected_app in natural_cases:
+        parsed, verdict = check_command(spoken)
+        assert verdict == "ok", (spoken, parsed)
+        assert parsed["intent"] == expected_intent, (spoken, parsed)
+        assert parsed["text"] == spoken
+        if expected_app:
+            assert parsed["entities"].get("app_name") == expected_app
+
+    # High-risk conversational phrasing still requires confirmation
+    shut, verdict = check_command("turn off the laptop")
+    assert verdict == "ok" and shut["needs_confirmation"] is True
+
+    # Blocked apps & unrelated sentences remain blocked / failed
+    blocked, v_blk = check_command("hey can you please open chrome for me")
+    assert v_blk == "blocked" and blocked["status"] == "blocked_security"
+    unk, v_unk = check_command("play music on spotify")
+    assert v_unk == "failed" and unk["intent"] == "unknown"

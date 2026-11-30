@@ -13,15 +13,92 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+import threading
 
 from ai.parser import parse_voice_command
 from execution.executor import execute
 from os_security.validator import CommandValidator
 
 _validator = CommandValidator()
+
+# Natural conversational phrasing -> canonical command text (only consulted AFTER
+# security text validation passes AND only when the primary classifier returns unknown).
+_FILLER_PREFIX_RE = re.compile(
+    r"^(?:(?:hey|hi|hello|yo|ok|okay|assistant|linux|buddy|bro|please)\s+)*"
+    r"(?:(?:can you|could you|would you|will you|do you mind|please|"
+    r"i want to|i wanna|i need to|i would like to|id like to|"
+    r"let me|help me|give me|go ahead and|just|try to)\s+)+",
+    re.IGNORECASE,
+)
+_FILLER_SUFFIX_RE = re.compile(
+    r"\s+(?:please|for me|right now|now|thanks|thank you|buddy|bro)$",
+    re.IGNORECASE,
+)
+
+# Order matters: more specific close/action intents first, then natural app/system phrases.
+_CONVERSATIONAL_RULES: tuple[tuple[str, str], ...] = (
+    # Close whitelisted apps naturally
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:firefox|browser|web|internet)\b", "close firefox"),
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:vlc|video|movie|media\s*player)\b", "close vlc"),
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:calc|calculator|math)\b", "close calculator"),
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:gedit|editor|notepad|notes)\b", "close gedit"),
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:terminal|console|shell|command\s*line|cmd)\b", "close terminal"),
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:nautilus|file\s*manager|file\s*explorer|files\s*app)\b", "close nautilus"),
+    # Open whitelisted apps using natural everyday speech (never matches chrome!)
+    (r"\b(?:browse\s+(?:the\s+)?(?:web|internet|net)|surf\s+the\s+web|go\s+online|open\s+(?:google|youtube|the\s+web|the\s+internet|a\s+website)|search\s+(?:online|the\s+web)|need\s+(?:a\s+)?browser|launch\s+(?:the\s+)?browser|bring\s+up\s+(?:the\s+)?(?:firefox|browser))\b", "open firefox"),
+    (r"\b(?:do\s+some\s+math|calculate\s+something|need\s+to\s+calculate|math\s+tool|bring\s+up\s+(?:the\s+)?calc|open\s+math)\b", "open calculator"),
+    (r"\b(?:write\s+(?:some\s+)?notes?|take\s+(?:some\s+)?notes?|jot\s+something\s+down|want\s+to\s+write|something\s+to\s+write|need\s+(?:a\s+)?(?:notepad|text\s*editor|editor))\b", "open gedit"),
+    (r"\b(?:command\s*prompt|open\s+(?:a\s+)?shell|need\s+(?:a\s+)?(?:shell|terminal|console|cli)|give\s+me\s+(?:a\s+)?(?:shell|terminal)|bring\s+up\s+(?:the\s+)?terminal)\b", "open terminal"),
+    (r"\b(?:show\s+(?:me\s+)?my\s+folders|browse\s+my\s+files|explore\s+(?:my\s+)?files|open\s+my\s+files|open\s+file\s+explorer)\b", "open nautilus"),
+    (r"\b(?:watch\s+(?:a\s+)?(?:movie|video)|play\s+(?:a\s+)?(?:movie|video)|need\s+(?:a\s+)?(?:video|media)\s+player|open\s+media)\b", "open vlc"),
+    # System information naturally
+    (r"\b(?:how\s+full\s+is\s+(?:my\s+)?(?:disk|drive|hard\s*drive|storage)|check\s+(?:my\s+)?(?:hard\s*drive|storage)|storage\s+(?:left|status|space)|disk\s+full)\b", "check disk space"),
+    (r"\b(?:how\s+much\s+(?:ram|memory)|is\s+(?:my\s+)?(?:ram|memory)\s+full|check\s+(?:my\s+)?ram|ram\s+(?:status|usage)|memory\s+status)\b", "check memory usage"),
+    (r"\b(?:what(?:'s|\s+is)\s+the\s+clock|current\s+hour|tell\s+me\s+the\s+date|what\s+date\s+is\s+it|check\s+the\s+time)\b", "what time is it"),
+    (r"\b(?:which\s+(?:folder|directory)\s+am\s+i\s+in|what(?:'s|\s+is)\s+my\s+(?:current\s+)?(?:path|directory|location)|working\s+directory)\b", "where am i"),
+    (r"\b(?:capture\s+(?:my\s+|the\s+)?screen|snap\s+(?:my\s+|the\s+)?screen|print\s+screen|save\s+screen)\b", "take a screenshot"),
+    # Volume naturally
+    (r"\b(?:louder|turn\s+it\s+up|raise\s+(?:the\s+)?(?:sound|audio|volume)|boost\s+(?:the\s+)?(?:sound|volume)|crank\s+it\s+up)\b", "volume up"),
+    (r"\b(?:quieter|softer|turn\s+it\s+down|lower\s+(?:the\s+)?(?:sound|audio|volume)|reduce\s+(?:the\s+)?(?:sound|volume))\b", "volume down"),
+    (r"\b(?:silence\s+(?:the\s+)?(?:sound|audio|computer|pc)|turn\s+off\s+(?:the\s+)?(?:sound|audio)|no\s+sound|shut\s+up\s+audio)\b", "mute the volume"),
+    (r"\b(?:bring\s+(?:the\s+)?sound\s+back|turn\s+(?:the\s+)?sound\s+back\s+on|enable\s+(?:the\s+)?(?:sound|audio)|restore\s+(?:the\s+)?(?:sound|volume))\b", "unmute the volume"),
+    # Power & Session naturally (still triggers high-risk confirmation!)
+    (r"\b(?:turn\s+off\s+(?:the\s+|my\s+)?(?:laptop|computer|pc|machine)|power\s+down(?:\s+my\s+(?:laptop|pc))?)\b", "shut down the computer"),
+    (r"\b(?:reboot\s+(?:my\s+|the\s+)?(?:laptop|pc|computer|machine)|restart\s+(?:my\s+|the\s+)?(?:laptop|pc|machine))\b", "restart the computer"),
+    (r"\b(?:secure\s+(?:my\s+|the\s+)?screen|lock\s+(?:my\s+|the\s+)?(?:laptop|pc|computer))\b", "lock the screen"),
+)
+
+
+def resolve_conversational_command(raw_text: str) -> str | None:
+    """
+    Map casual, conversational English sentences to a canonical command string
+    when the primary classifier does not recognize them directly.
+    Never rewrites blocked keywords (e.g. 'chrome', 'sudo', 'delete everything').
+    """
+    clean = (raw_text or "").strip()
+    if not clean:
+        return None
+    low = clean.lower()
+
+    # Never rewrite requests referencing blocked apps (e.g. chrome, spotify)
+    if re.search(r"\b(?:chrome|google\s+chrome|spotify)\b", low):
+        return None
+
+    # 1. Check explicit natural-language patterns
+    for pattern, canonical in _CONVERSATIONAL_RULES:
+        if re.search(pattern, low):
+            return canonical
+
+    # 2. Strip polite conversational fillers ("hey can you please open firefox for me" -> "open firefox")
+    stripped = _FILLER_PREFIX_RE.sub("", clean).strip()
+    stripped = _FILLER_SUFFIX_RE.sub("", stripped).strip()
+    if stripped and stripped.lower() != low:
+        return stripped
+    return None
 
 
 def _blocked(raw_text, message):
@@ -48,6 +125,14 @@ def check_command(raw_text: str):
 
     parsed = parse_voice_command(text)
     if parsed.get("status") == "failed" or parsed.get("intent") == "unknown":
+        canonical = resolve_conversational_command(text)
+        if canonical:
+            rewritten = parse_voice_command(canonical)
+            if rewritten.get("status") != "failed" and rewritten.get("intent") != "unknown":
+                rewritten["text"] = text
+                parsed = rewritten
+
+    if parsed.get("status") == "failed" or parsed.get("intent") == "unknown":
         return parsed, "failed"
 
     intent_check = _validator.validate(parsed)
@@ -71,11 +156,13 @@ def process_text_command(raw_text: str, confirmed: bool = False) -> dict:
 # ------------------------------------------------------------------ voice
 _WSL_WIN_PYTHON: str | None = None
 _WSL_WIN_PYTHON_CHECKED: bool = False
+_WSL_MIC_CACHE: tuple[int, int, int] | None = None
 
 _WSL_CAPTURE_SNIPPET = r"""
 import collections, queue, sys, wave, numpy as np, sounddevice as sd
 
 wav_out = sys.argv[1]
+cached_args = sys.argv[2:5]
 TARGET_SR = 16000
 
 
@@ -129,7 +216,7 @@ def pick_live_input_device():
         sr = int(d["default_samplerate"] or 16000)
         ch = min(int(d["max_input_channels"]), 4)
         try:
-            probe = sd.rec(int(0.18 * sr), samplerate=sr, channels=ch, dtype="int16", device=idx)
+            probe = sd.rec(int(0.14 * sr), samplerate=sr, channels=ch, dtype="int16", device=idx)
             sd.wait()
             m = to_mono(probe)
             peak = float(np.max(np.abs(m))) if m.size else 0.0
@@ -143,19 +230,23 @@ def pick_live_input_device():
     return best
 
 
-picked = pick_live_input_device()
-if picked is None:
-    sys.stderr.write("No working input microphone found.\n")
-    sys.exit(2)
+if len(cached_args) == 3 and all(a.isdigit() for a in cached_args):
+    dev_idx, dev_sr, dev_ch = int(cached_args[0]), int(cached_args[1]), int(cached_args[2])
+    dev_name = "cached"
+else:
+    picked = pick_live_input_device()
+    if picked is None:
+        sys.stderr.write("No working input microphone found.\n")
+        sys.exit(2)
+    dev_idx, dev_sr, dev_ch, dev_name = picked
 
-dev_idx, dev_sr, dev_ch, dev_name = picked
-sys.stderr.write(f"[MIC] Using device [{dev_idx}] {dev_name} ({dev_sr}Hz, {dev_ch}ch)\n")
+sys.stderr.write(f"MIC_CACHE={dev_idx},{dev_sr},{dev_ch}\n")
 
 FRAME_MS = 30
 FRAME_N = max(1, dev_sr * FRAME_MS // 1000)
-calib_n, start_n, end_n, pre_n = 5, 2, 30, 14
-max_frames = int(7.5 * 1000 / FRAME_MS)
-timeout_frames = int(5.5 * 1000 / FRAME_MS)
+calib_n, start_n, end_n, pre_n = 4, 2, 18, 10
+max_frames = int(6.0 * 1000 / FRAME_MS)
+timeout_frames = int(4.5 * 1000 / FRAME_MS)
 
 q = queue.Queue()
 
@@ -173,7 +264,7 @@ with sd.InputStream(device=dev_idx, samplerate=dev_sr, channels=dev_ch, dtype="i
     started = False
     while True:
         frame = to_mono(q.get(timeout=3.0))
-        if len(all_fallback) < int(4.5 * 1000 / FRAME_MS):
+        if len(all_fallback) < int(3.5 * 1000 / FRAME_MS):
             all_fallback.append(frame)
         is_loud = rms(frame) >= thresh
         if not started:
@@ -194,7 +285,6 @@ with sd.InputStream(device=dev_idx, samplerate=dev_sr, channels=dev_ch, dtype="i
                 break
 
 if not collected and all_fallback:
-    # Fallback for soft speakers: let Whisper's built-in no_speech_prob judge if real speech occurred.
     raw_fb = np.concatenate(all_fallback)
     if rms(raw_fb) >= 0.0012:
         collected = all_fallback
@@ -280,6 +370,7 @@ def _find_windows_mic_python() -> str | None:
 
 def _listen_via_wsl_host_mic() -> str:
     """Capture 16 kHz mono audio via Windows host mic (WSL2) and transcribe offline with local Whisper."""
+    global _WSL_MIC_CACHE
     win_py = _find_windows_mic_python()
     if not win_py or not shutil.which("wslpath"):
         return ""
@@ -292,14 +383,20 @@ def _listen_via_wsl_host_mic() -> str:
         tmp_win = (wp.stdout or "").strip()
         if not tmp_win:
             return ""
+        cmd = [win_py, "-c", _WSL_CAPTURE_SNIPPET, tmp_win]
+        if _WSL_MIC_CACHE is not None:
+            cmd.extend([str(v) for v in _WSL_MIC_CACHE])
         rec = subprocess.run(
-            [win_py, "-c", _WSL_CAPTURE_SNIPPET, tmp_win],
+            cmd,
             shell=False,
             check=False,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=16,
         )
+        m = re.search(r"MIC_CACHE=(\d+),(\d+),(\d+)", rec.stderr or "")
+        if m:
+            _WSL_MIC_CACHE = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
         if rec.returncode != 0 or not Path(tmp_linux).exists() or Path(tmp_linux).stat().st_size <= 44:
             return ""
         audio = load_wav(tmp_linux)
@@ -313,6 +410,24 @@ def _listen_via_wsl_host_mic() -> str:
             Path(tmp_linux).unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def warm_up_pipeline_async() -> None:
+    """Pre-load the AI classifier and local Whisper model in the background so the first voice click is snappy."""
+    def _warm() -> None:
+        try:
+            from ai.intent_classifier import get_model as get_ai_model
+            get_ai_model()
+        except Exception:
+            pass
+        try:
+            if importlib.util.find_spec("whisper") is not None:
+                from speech.stt_whisper import get_model as get_whisper_model
+                get_whisper_model()
+        except Exception:
+            pass
+
+    threading.Thread(target=_warm, daemon=True).start()
 
 
 def is_voice_ready() -> bool:
@@ -396,6 +511,7 @@ def run_voice_loop(push_to_talk: bool = False) -> None:
 def run_gui(demo_first: bool = False) -> None:
     import gui.app as gui_app
 
+    warm_up_pipeline_async()
     gui_app.launch(
         start_handler=voice_command_for_gui,
         text_handler=process_text_command,
