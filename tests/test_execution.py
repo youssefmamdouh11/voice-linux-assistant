@@ -412,6 +412,13 @@ def test_gui_helpers_and_safe_power_confirmation() -> None:
     # Demo scenarios list is well-formed
     assert len(gui_app.DEMO_SCENARIOS) >= 8
 
+    # WSL app fallback remains strictly restricted to the 6 whitelisted apps
+    from execution.executor import WSL_APP_FALLBACKS
+    assert set(WSL_APP_FALLBACKS.keys()) == {
+        "firefox", "gedit", "gnome-terminal", "nautilus", "gnome-calculator", "vlc"
+    }
+    assert "chrome" not in WSL_APP_FALLBACKS
+
 
 # ---------------------------------------------------------------------------
 # 8. Week 7 Full 30-Command End-to-End Integration Sheet

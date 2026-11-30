@@ -70,6 +70,89 @@ STANDARD_USER_FOLDERS: dict[str, str] = {
     "home": "",
 }
 
+# Strictly whitelisted WSL2 desktop fallbacks used ONLY when running under WSL2
+# and the native Ubuntu GUI binary is not yet installed. Never used on native Ubuntu.
+WSL_APP_FALLBACKS: dict[str, tuple[tuple[str, ...], str | None]] = {
+    "firefox": (
+        (
+            "/mnt/c/Program Files/Mozilla Firefox/firefox.exe",
+            "/mnt/c/Program Files (x86)/Mozilla Firefox/firefox.exe",
+        ),
+        "firefox.exe",
+    ),
+    "gedit": (("/mnt/c/Windows/System32/notepad.exe",), "notepad.exe"),
+    "gnome-terminal": (("wt.exe", "/mnt/c/Windows/System32/cmd.exe"), "WindowsTerminal.exe"),
+    "nautilus": (("/mnt/c/Windows/explorer.exe",), None),  # Never taskkill Windows shell
+    "gnome-calculator": (("/mnt/c/Windows/System32/calc.exe",), "CalculatorApp.exe"),
+    "vlc": (
+        (
+            "/mnt/c/Program Files/VideoLAN/VLC/vlc.exe",
+            "/mnt/c/Program Files (x86)/VideoLAN/VLC/vlc.exe",
+        ),
+        "vlc.exe",
+    ),
+}
+
+
+def _is_wsl() -> bool:
+    """Return True when running inside Windows Subsystem for Linux (WSL2)."""
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
+    except OSError:
+        return False
+
+
+def _resolve_wsl_app_executable(linux_executable: str) -> str | None:
+    """Resolve a whitelisted WSL2 Windows host fallback executable if present."""
+    if not _is_wsl():
+        return None
+    entry = WSL_APP_FALLBACKS.get(linux_executable)
+    if not entry:
+        return None
+    candidates, _ = entry
+    for cand in candidates:
+        if cand.startswith("/"):
+            if Path(cand).is_file():
+                return cand
+        else:
+            found = shutil.which(cand)
+            if found:
+                return found
+    return None
+
+
+def _close_wsl_app_process(linux_executable: str, display_name: str) -> tuple[bool, str] | None:
+    """Attempt to close a whitelisted WSL2 host app via taskkill.exe (shell=False)."""
+    if not _is_wsl():
+        return None
+    entry = WSL_APP_FALLBACKS.get(linux_executable)
+    if not entry or not entry[1]:
+        return None
+    taskkill = shutil.which("taskkill.exe") or (
+        "/mnt/c/Windows/System32/taskkill.exe"
+        if Path("/mnt/c/Windows/System32/taskkill.exe").is_file()
+        else None
+    )
+    if not taskkill:
+        return None
+    win_image = entry[1]
+    try:
+        res = subprocess.run(
+            [taskkill, "/IM", win_image, "/F"],
+            shell=False,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=6,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if res.returncode == 0:
+        return True, f"Closed {display_name} ({win_image} via WSL interop)"
+    return False, f"Application '{display_name}' is not currently running."
+
 
 def _result(
     command: dict[str, Any],
@@ -201,8 +284,9 @@ def _resolve_via_command_map(
 
 def _launch_detached(argv: list[str]) -> tuple[bool, str | None]:
     """Launch a GUI or desktop helper process without blocking the caller."""
-    if shutil.which(argv[0]) is None:
-        return False, f"Application or tool '{argv[0]}' is not installed on this system."
+    exe = argv[0]
+    if not (Path(exe).is_file() or shutil.which(exe) is not None):
+        return False, f"Application or tool '{exe}' is not installed on this system."
     try:
         subprocess.Popen(
             argv,
@@ -357,7 +441,7 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
             command.get("error_message") or "Command not recognized or unsupported intent.",
         )
 
-    # --- Detached GUI / App lifecycle handlers (never block Tkinter) ---
+    # --- Detached GUI / App lifecycle handlers (never block GUI) ---
     if canonical_intent == "open_app":
         raw_app = entities.get("app_name") or entities.get("target")
         if raw_app is None or not isinstance(raw_app, str) or not raw_app.strip():
@@ -366,10 +450,18 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
         executable = ALLOWED_APPS.get(app_name)
         if executable is None:
             return _result(command, "blocked_security", "Application is not in the allowed app list.")
-        ok, err = _launch_detached([executable])
+        launch_target = executable
+        via_wsl = False
+        if shutil.which(executable) is None:
+            wsl_fallback = _resolve_wsl_app_executable(executable)
+            if wsl_fallback is not None:
+                launch_target = wsl_fallback
+                via_wsl = True
+        ok, err = _launch_detached([launch_target])
         if not ok:
             return _result(command, "failed", err)
-        return _result(command, "executed", None, {"output": f"Opened {app_name}"}, needs_confirmation=False)
+        note = f"Opened {app_name} (WSL host app)" if via_wsl else f"Opened {app_name}"
+        return _result(command, "executed", None, {"output": note}, needs_confirmation=False)
 
     if canonical_intent == "close_app":
         raw_app = entities.get("app_name") or entities.get("target")
@@ -380,6 +472,10 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
         if process_name is None:
             return _result(command, "blocked_security", "Application is not in the allowed app list.")
         ok, msg = _terminate_whitelisted_process(process_name, app_name)
+        if not ok and _is_wsl():
+            wsl_res = _close_wsl_app_process(process_name, app_name)
+            if wsl_res is not None:
+                ok, msg = wsl_res
         if not ok:
             return _result(command, "failed", msg)
         return _result(command, "executed", None, {"output": msg}, needs_confirmation=False)
@@ -421,7 +517,15 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
             return _result(command, "failed", f"Target is not a folder: {safe_path}")
         if canonical_intent == "open_file" and target_p.is_dir():
             return _result(command, "failed", f"Target is a folder, not a file: {safe_path}")
-        ok, launch_err = _launch_detached(["xdg-open", safe_path])
+        if shutil.which("xdg-open") is not None:
+            ok, launch_err = _launch_detached(["xdg-open", safe_path])
+        elif _is_wsl() and shutil.which("wslpath") and (shutil.which("explorer.exe") or Path("/mnt/c/Windows/explorer.exe").is_file()):
+            wp = subprocess.run(["wslpath", "-w", safe_path], shell=False, capture_output=True, text=True, timeout=5)
+            win_path = (wp.stdout or "").strip()
+            explorer = shutil.which("explorer.exe") or "/mnt/c/Windows/explorer.exe"
+            ok, launch_err = _launch_detached([explorer, win_path]) if win_path else (False, "Failed to translate WSL path.")
+        else:
+            ok, launch_err = _launch_detached(["xdg-open", safe_path])
         if not ok:
             return _result(command, "failed", launch_err)
         return _result(command, "executed", None, {"output": f"Opened {safe_path}"}, needs_confirmation=False)
