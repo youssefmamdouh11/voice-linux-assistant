@@ -33,8 +33,8 @@ Function: `execute(command)`
 
 ## 2.1 GUI Interface (`gui/app.py`)
 
-- `VoiceAssistantGUI(root=None, start_handler=None, text_handler=None, voice_available=None)`: Modern Dark/Light Tkinter desktop dashboard with 4-stage pipeline inspector (Recognized Text, AI Classification + Confidence Bar, Extracted Entities, Security Verdict), full multi-line Terminal Output panel, interactive Command History Log (click to inspect / export JSON), live Session Metrics, Quick Demo Chips, optional offline TTS toggle, and modal Confirmation Dialog with Safe Power Mode guard.
-- `launch(start_handler=None, text_handler=None, voice_available=None, demo_first=False)`: Entry point used by `main.py` (`python main.py` or `python main.py --demo`). Importing `gui.app` never instantiates `tk.Tk()` eagerly, keeping headless test environments clean.
+- `VoiceAssistantWindow` (built with `PyQt5` + custom 60-FPS `QPainter`, explicitly approved by the project spec `"Tkinter or PyQt5"`): Modern Obsidian Aurora Dark / Pearl Light desktop studio featuring a clickable animated 3D Glowing Voice Orb, live 28-bar Audio Waveform visualizer, Spotlight command bar, 10 Quick Demo pills, 4-stage Pipeline Inspector (Recognized Text, AI Intent + Confidence Bar, Extracted Entities, Security Verdict), macOS/Linux glass Terminal Output, interactive Command History Log (click to inspect / export JSON), live Session Counters, modal Confirmation Dialog with Safe Power Mode guard, and optional offline TTS toggle.
+- `launch(start_handler=None, text_handler=None, voice_available=None, demo_first=False)`: Entry point used by `main.py` (`python main.py` or `python main.py --demo`). Auto-selects `QT_QPA_PLATFORM=wayland` under WSLg and never instantiates `QApplication` on module import so headless `pytest` stays clean.
 
 ## 3. Security & Validation Module Interface (`os_security/validator.py`)
 

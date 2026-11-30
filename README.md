@@ -17,6 +17,7 @@ cd voice-linux-assistant
 python3 -m venv venv && source venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
+pip install PyQt5
 ```
 The first run downloads the Whisper model once (about 150 MB for `base`). After that everything works offline.
 
@@ -24,7 +25,7 @@ The first run downloads the Whisper model once (about 150 MB for `base`). After 
 
 | Command | What it does |
 |---|---|
-| `python main.py` | Opens the modern Dark/Light GUI (Voice Push-to-Talk, live Command Input bar, Quick Chips, 4-stage Pipeline Inspector, History Log). |
+| `python main.py` | Opens the modern PyQt5 **Obsidian Aurora** Dark/Light GUI (animated 3D Glowing Voice Orb + Waveform, Spotlight Command Bar, Quick Pills, 4-stage Pipeline Inspector, History Log). |
 | `python main.py --demo` | Opens the GUI and runs the first demo command automatically. |
 | `python main.py --text "open firefox"` | Runs one typed command in the terminal (no microphone). |
 | `python main.py --text "what time is it" --json` | Runs one typed command and prints raw JSON output. |
