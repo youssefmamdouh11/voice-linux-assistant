@@ -8,6 +8,7 @@
 Pipeline:  speech -> AI parser -> security (sentence check, then intent check) -> executor -> result
 """
 import argparse
+import importlib.util
 import json
 
 from ai.parser import parse_voice_command
@@ -62,6 +63,14 @@ def process_text_command(raw_text: str, confirmed: bool = False) -> dict:
 
 
 # ------------------------------------------------------------------ voice
+def is_voice_ready() -> bool:
+    """Return True if local audio capture (sounddevice) and Whisper are installed."""
+    return (
+        importlib.util.find_spec("sounddevice") is not None
+        and importlib.util.find_spec("whisper") is not None
+    )
+
+
 def listen_once() -> str:
     """Record one command and return the text ('' when nothing was heard)."""
     from speech import listen_and_transcribe
@@ -127,11 +136,15 @@ def run_voice_loop(push_to_talk: bool = False) -> None:
             return
 
 
-def run_gui() -> None:
+def run_gui(demo_first: bool = False) -> None:
     import gui.app as gui_app
 
-    gui_app.set_start_handler(voice_command_for_gui)
-    gui_app.root.mainloop()
+    gui_app.launch(
+        start_handler=voice_command_for_gui,
+        text_handler=process_text_command,
+        voice_available=is_voice_ready(),
+        demo_first=demo_first,
+    )
 
 
 def main() -> None:
@@ -140,6 +153,7 @@ def main() -> None:
     parser.add_argument("--voice", action="store_true", help="terminal voice loop (wake word)")
     parser.add_argument("--push-to-talk", action="store_true", help="with --voice: press Enter instead of the wake word")
     parser.add_argument("--json", action="store_true", help="with --text: print the raw JSON result")
+    parser.add_argument("--demo", action="store_true", help="launch the GUI and run the first demo command")
     args = parser.parse_args()
 
     if args.text:
@@ -150,7 +164,7 @@ def main() -> None:
     elif args.voice:
         run_voice_loop(push_to_talk=args.push_to_talk)
     else:
-        run_gui()
+        run_gui(demo_first=args.demo)
 
 
 if __name__ == "__main__":
