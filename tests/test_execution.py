@@ -1,65 +1,150 @@
-"""Unit tests for execution/executor.py (Weeks 2 & 3)."""
+"""Comprehensive unit, edge-case, security, and GUI logic tests for Execution & GUI (Weeks 2–7).
+
+Owner: Youssef Mamdouh (Execution & GUI)
+"""
+from __future__ import annotations
+
+import os
 from pathlib import Path
 import shutil
-from execution.executor import execute
+import subprocess
+from unittest import mock
+
+import pytest
+
+from execution.executor import ALLOWED_APPS, CONFIRMATION_REQUIRED_INTENTS, execute
+import gui.app as gui_app
 
 
-def test_system_info_intents() -> None:
-    for intent_name in ("time", "show_time", "disk", "disk_usage", "memory", "memory_usage", "current_dir"):
+# ---------------------------------------------------------------------------
+# 1. System Info Intents & Aliases
+# ---------------------------------------------------------------------------
+
+def test_system_info_intents_and_aliases() -> None:
+    intents = (
+        "time", "show_time", "get_date",
+        "disk", "disk_usage", "disk_space",
+        "memory", "memory_usage", "cpu_ram_usage",
+        "current_dir", "get_current_dir",
+        "  SHOW_TIME  ",
+    )
+    for intent_name in intents:
         res = execute({"text": f"check {intent_name}", "intent": intent_name, "confidence": 0.99, "entities": {}})
-        assert res["status"] == "executed"
+        assert res["status"] == "executed", (intent_name, res)
         assert res["error_message"] is None
-        assert res["entities"].get("output")
+        assert res["entities"].get("output"), intent_name
 
+
+# ---------------------------------------------------------------------------
+# 2. Complete File & Folder Lifecycle in Home (~)
+# ---------------------------------------------------------------------------
 
 def test_file_and_folder_lifecycle_in_home() -> None:
-    sandbox_dir = Path.home() / "voice_linux_test_tmp"
+    sandbox_name = "voice_linux_test_tmp"
+    sandbox_dir = Path.home() / sandbox_name
     shutil.rmtree(sandbox_dir, ignore_errors=True)
 
     try:
+        # Create folder
         res_mkdir = execute({
-            "text": "create folder voice_linux_test_tmp",
+            "text": f"create folder {sandbox_name}",
             "intent": "create_folder",
             "confidence": 0.96,
-            "entities": {"folder_name": "voice_linux_test_tmp"},
+            "entities": {"folder_name": sandbox_name},
         })
         assert res_mkdir["status"] == "executed"
         assert sandbox_dir.is_dir()
 
+        # Empty directory list returns clear message
+        res_empty_ls = execute({
+            "text": "list files",
+            "intent": "list_files",
+            "confidence": 0.95,
+            "entities": {"path": sandbox_name},
+        })
+        assert res_empty_ls["status"] == "executed"
+        assert res_empty_ls["entities"].get("output") == "(empty directory)"
+
+        # Create file
         res_touch = execute({
             "text": "create file demo.txt",
             "intent": "create_file",
             "confidence": 0.95,
-            "entities": {"path": "voice_linux_test_tmp/demo.txt"},
+            "entities": {"path": f"{sandbox_name}/demo.txt"},
         })
         assert res_touch["status"] == "executed"
         assert (sandbox_dir / "demo.txt").is_file()
 
+        # List files shows demo.txt
         res_ls = execute({
             "text": "list files",
             "intent": "list_files",
             "confidence": 0.97,
-            "entities": {"path": "voice_linux_test_tmp"},
+            "entities": {"path": sandbox_name},
         })
         assert res_ls["status"] == "executed"
         assert "demo.txt" in res_ls["entities"].get("output", "")
 
+        # Copy file
+        res_cp = execute({
+            "text": "copy demo.txt to demo_copy.txt",
+            "intent": "copy_file",
+            "confidence": 0.94,
+            "entities": {
+                "file_name": f"{sandbox_name}/demo.txt",
+                "destination": f"{sandbox_name}/demo_copy.txt",
+            },
+        })
+        assert res_cp["status"] == "executed"
+        assert (sandbox_dir / "demo_copy.txt").is_file()
+
+        # Move file requires confirmation first
+        res_mv_unconfirmed = execute({
+            "text": "move demo_copy.txt to demo_moved.txt",
+            "intent": "move_file",
+            "confidence": 0.93,
+            "entities": {
+                "file_name": f"{sandbox_name}/demo_copy.txt",
+                "destination": f"{sandbox_name}/demo_moved.txt",
+            },
+        })
+        assert res_mv_unconfirmed["status"] == "needs_confirmation"
+        assert res_mv_unconfirmed["needs_confirmation"] is True
+        assert (sandbox_dir / "demo_copy.txt").exists()
+
+        # Move file succeeds after confirmation
+        res_mv_confirmed = execute({
+            "text": "move demo_copy.txt to demo_moved.txt",
+            "intent": "move_file",
+            "confidence": 0.93,
+            "confirmed": True,
+            "entities": {
+                "file_name": f"{sandbox_name}/demo_copy.txt",
+                "destination": f"{sandbox_name}/demo_moved.txt",
+            },
+        })
+        assert res_mv_confirmed["status"] == "executed"
+        assert not (sandbox_dir / "demo_copy.txt").exists()
+        assert (sandbox_dir / "demo_moved.txt").is_file()
+
+        # Delete file requires confirmation first
         res_del_unconfirmed = execute({
             "text": "delete demo.txt",
             "intent": "delete_file",
             "confidence": 0.92,
-            "entities": {"path": "voice_linux_test_tmp/demo.txt"},
+            "entities": {"path": f"{sandbox_name}/demo.txt"},
         })
         assert res_del_unconfirmed["status"] == "needs_confirmation"
         assert res_del_unconfirmed["needs_confirmation"] is True
         assert (sandbox_dir / "demo.txt").exists()
 
+        # Delete file succeeds after confirmation
         res_del_confirmed = execute({
             "text": "delete demo.txt",
             "intent": "delete_file",
             "confidence": 0.92,
             "confirmed": True,
-            "entities": {"path": "voice_linux_test_tmp/demo.txt"},
+            "entities": {"path": f"{sandbox_name}/demo.txt"},
         })
         assert res_del_confirmed["status"] == "executed"
         assert not (sandbox_dir / "demo.txt").exists()
@@ -67,19 +152,340 @@ def test_file_and_folder_lifecycle_in_home() -> None:
         shutil.rmtree(sandbox_dir, ignore_errors=True)
 
 
-def test_security_blocks_unlisted_app_and_outside_home() -> None:
-    res_chrome = execute({
-        "text": "open chrome",
-        "intent": "open_app",
-        "confidence": 0.95,
-        "entities": {"app_name": "chrome"},
-    })
-    assert res_chrome["status"] == "blocked_security"
+# ---------------------------------------------------------------------------
+# 3. Confirmation Gate for ALL High-Risk Intents
+# ---------------------------------------------------------------------------
 
-    res_outside = execute({
-        "text": "create file outside home",
-        "intent": "create_file",
-        "confidence": 0.90,
-        "entities": {"path": "/tmp/outside_home_file.txt"},
+def test_all_high_risk_intents_require_confirmation() -> None:
+    expected = {"move_file", "delete_file", "shutdown", "reboot", "lock_screen", "system_control"}
+    assert expected <= CONFIRMATION_REQUIRED_INTENTS
+
+    for intent in expected:
+        res = execute({
+            "text": f"run {intent}",
+            "intent": intent,
+            "confidence": 0.95,
+            "entities": {"action": "shutdown"} if intent == "system_control" else {},
+        })
+        assert res["status"] == "needs_confirmation", (intent, res)
+        assert res["needs_confirmation"] is True
+
+
+# ---------------------------------------------------------------------------
+# 4. Security Boundaries (Apps, Path Traversal, Symlink Escape, Shell Ops)
+# ---------------------------------------------------------------------------
+
+def test_security_blocks_unlisted_apps_and_paths() -> None:
+    # Unlisted apps blocked for open_app, close_app, and legacy intent
+    for payload in (
+        {"text": "open chrome", "intent": "open_app", "confidence": 0.95, "entities": {"app_name": "chrome"}},
+        {"text": "close bash", "intent": "close_app", "confidence": 0.95, "entities": {"app_name": "bash"}},
+        {"text": "open chrome", "intent": "chrome", "confidence": 0.95, "entities": {}},
+    ):
+        res = execute(payload)
+        assert res["status"] == "blocked_security", (payload, res)
+
+    # Paths outside home & path traversal blocked
+    for bad_path in ("/tmp/outside_home_file.txt", "../../etc/passwd", "/etc/shadow", "~/../etc/passwd"):
+        res = execute({
+            "text": f"create file {bad_path}",
+            "intent": "create_file",
+            "confidence": 0.90,
+            "entities": {"path": bad_path},
+        })
+        assert res["status"] == "blocked_security", (bad_path, res)
+
+    # Deleting home dir or any directory via delete_file is blocked
+    res_home = execute({
+        "text": "delete home",
+        "intent": "delete_file",
+        "confirmed": True,
+        "entities": {"path": "~"},
     })
-    assert res_outside["status"] == "blocked_security"
+    assert res_home["status"] == "blocked_security"
+
+    sandbox = Path.home() / "voice_linux_dir_delete_guard"
+    sandbox.mkdir(exist_ok=True)
+    try:
+        res_dir = execute({
+            "text": "delete folder via delete_file",
+            "intent": "delete_file",
+            "confirmed": True,
+            "entities": {"path": "voice_linux_dir_delete_guard"},
+        })
+        assert res_dir["status"] == "blocked_security"
+    finally:
+        shutil.rmtree(sandbox, ignore_errors=True)
+
+
+def test_security_blocks_symlink_escaping_home() -> None:
+    link_path = Path.home() / "voice_linux_evil_symlink"
+    if link_path.exists() or link_path.is_symlink():
+        link_path.unlink()
+    try:
+        os.symlink("/etc/hosts", link_path)
+        res = execute({
+            "text": "open file voice_linux_evil_symlink",
+            "intent": "open_file",
+            "confidence": 0.9,
+            "entities": {"file_name": "voice_linux_evil_symlink"},
+        })
+        assert res["status"] == "blocked_security", res
+    finally:
+        if link_path.exists() or link_path.is_symlink():
+            link_path.unlink()
+
+
+def test_security_blocks_shell_injection_operators() -> None:
+    for injected in (
+        "notes.txt; rm -rf /",
+        "notes.txt && whoami",
+        "notes.txt || id",
+        "notes.txt | cat",
+        "notes.txt > /tmp/x",
+        "$(whoami).txt",
+        "`id`.txt",
+        "bad\x00name.txt",
+    ):
+        res = execute({
+            "text": f"create file {injected}",
+            "intent": "create_file",
+            "confidence": 0.9,
+            "entities": {"file_name": injected},
+        })
+        assert res["status"] == "blocked_security", (injected, res)
+
+
+# ---------------------------------------------------------------------------
+# 5. Edge Cases (Week 5: Invalid Types, Missing Entities, Non-Existent & Read-Only)
+# ---------------------------------------------------------------------------
+
+def test_invalid_inputs_and_missing_entities_never_crash() -> None:
+    for bad_cmd in (None, 123, ["open"], "open firefox"):
+        res = execute(bad_cmd)  # type: ignore[arg-type]
+        assert res["status"] == "failed" and res["error_message"]
+
+    for bad_entities in (None, [], "bad", 42):
+        res = execute({"text": "test", "intent": "show_time", "entities": bad_entities})  # type: ignore[dict-item]
+        assert res["status"] == "failed"
+
+    # Non-string path types
+    res_bad_path = execute({"text": "create", "intent": "create_folder", "entities": {"folder_name": 12345}})
+    assert res_bad_path["status"] == "failed"
+
+    # Missing required entities
+    assert execute({"text": "create folder", "intent": "create_folder", "entities": {}})["status"] == "failed"
+    assert execute({"text": "open app", "intent": "open_app", "entities": {}})["status"] == "failed"
+    assert execute({"text": "copy", "intent": "copy_file", "entities": {"file_name": "a.txt"}})["status"] == "failed"
+    assert execute({"text": "unknown", "intent": "unknown", "entities": {}})["status"] == "failed"
+    assert execute({"text": "unsupported", "intent": "fly_to_mars", "entities": {}})["status"] == "failed"
+
+    # Pre-blocked status passthrough
+    res_blocked = execute({"text": "bad", "intent": "open_app", "entities": {}, "status": "blocked_security"})
+    assert res_blocked["status"] == "blocked_security"
+
+
+def test_nonexistent_targets_and_readonly_permission_error() -> None:
+    missing = "voice_linux_definitely_missing_xyz_999.txt"
+    assert execute({"text": "open", "intent": "open_file", "entities": {"file_name": missing}})["status"] == "failed"
+    assert execute({"text": "list", "intent": "list_files", "entities": {"folder_name": missing}})["status"] == "failed"
+    assert execute({"text": "del", "intent": "delete_file", "confirmed": True, "entities": {"file_name": missing}})["status"] == "failed"
+    assert execute({"text": "cp", "intent": "copy_file", "entities": {"file_name": missing, "destination": "b.txt"}})["status"] == "failed"
+
+    # Read-only parent directory prevents file deletion cleanly (if running non-root)
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        ro_dir = Path.home() / "voice_linux_ro_test"
+        ro_file = ro_dir / "locked.txt"
+        shutil.rmtree(ro_dir, ignore_errors=True)
+        ro_dir.mkdir()
+        ro_file.write_text("readonly test", encoding="utf-8")
+        try:
+            os.chmod(ro_dir, 0o555)
+            res = execute({
+                "text": "delete locked.txt",
+                "intent": "delete_file",
+                "confirmed": True,
+                "entities": {"path": "voice_linux_ro_test/locked.txt"},
+            })
+            assert res["status"] == "failed"
+            assert ro_file.exists()
+        finally:
+            os.chmod(ro_dir, 0o755)
+            shutil.rmtree(ro_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# 6. Volume Control (Including Mute & Unmute Fix!) & App Lifecycle Safety
+# ---------------------------------------------------------------------------
+
+def test_adjust_volume_commands_and_validation() -> None:
+    fake_done = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    with mock.patch("execution.executor.shutil.which", return_value="/usr/bin/pactl"), \
+         mock.patch("execution.executor.subprocess.run", return_value=fake_done) as mock_run:
+        # Mute -> set-sink-mute 1
+        res_mute = execute({"text": "mute", "intent": "adjust_volume", "entities": {"action": "mute"}})
+        assert res_mute["status"] == "executed"
+        assert mock_run.call_args[0][0] == ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"]
+
+        # Unmute -> set-sink-mute 0 (regression test!)
+        res_unmute = execute({"text": "unmute", "intent": "adjust_volume", "entities": {"action": "unmute"}})
+        assert res_unmute["status"] == "executed"
+        assert mock_run.call_args[0][0] == ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"]
+
+        # Specific numeric level -> 50%
+        res_50 = execute({"text": "set volume 50", "intent": "adjust_volume", "entities": {"value": 50}})
+        assert res_50["status"] == "executed"
+        assert mock_run.call_args[0][0] == ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "50%"]
+
+    # Out-of-range / invalid values fail safely
+    assert execute({"text": "vol", "intent": "adjust_volume", "entities": {"value": 150}})["status"] == "failed"
+    assert execute({"text": "vol", "intent": "adjust_volume", "entities": {"value": -10}})["status"] == "failed"
+    assert execute({"text": "vol", "intent": "adjust_volume", "entities": {"value": True}})["status"] == "failed"
+    assert execute({"text": "vol", "intent": "adjust_volume", "entities": {}})["status"] == "failed"
+
+
+def test_open_app_uses_nonblocking_popen_and_close_app_never_self_kills() -> None:
+    assert set(ALLOWED_APPS.values()) == {
+        "firefox", "gedit", "gnome-terminal", "nautilus", "gnome-calculator", "vlc"
+    }
+
+    with mock.patch("execution.executor.shutil.which", return_value="/usr/bin/firefox"), \
+         mock.patch("execution.executor.subprocess.Popen") as mock_popen:
+        res = execute({"text": "open firefox", "intent": "open_app", "entities": {"app_name": "firefox"}})
+        assert res["status"] == "executed"
+        mock_popen.assert_called_once()
+        assert mock_popen.call_args[0][0] == ["firefox"]
+        assert mock_popen.call_args.kwargs["shell"] is False
+        assert mock_popen.call_args.kwargs["start_new_session"] is True
+
+    # Simulate pgrep returning our own python CLI invocation + a real firefox PID
+    fake_pgrep = subprocess.CompletedProcess(
+        args=[],
+        returncode=0,
+        stdout=f"{os.getpid()} python3 main.py --text close firefox\n99999 /usr/lib/firefox/firefox\n",
+        stderr="",
+    )
+    fake_kill = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    with mock.patch("execution.executor.shutil.which", side_effect=lambda b: f"/usr/bin/{b}"), \
+         mock.patch("execution.executor.subprocess.run", side_effect=[fake_pgrep, fake_kill]) as mock_run:
+        res_close = execute({"text": "close firefox", "intent": "close_app", "entities": {"app_name": "firefox"}})
+        assert res_close["status"] == "executed"
+        kill_argv = mock_run.call_args_list[1][0][0]
+        assert kill_argv == ["/usr/bin/kill", "-TERM", "99999"]
+        assert str(os.getpid()) not in kill_argv
+
+
+# ---------------------------------------------------------------------------
+# 7. Modern GUI Pure Helper & Safety Mode Tests (Headless Safe!)
+# ---------------------------------------------------------------------------
+
+def test_gui_helpers_and_safe_power_confirmation() -> None:
+    # Security verdict helper covers all statuses
+    assert gui_app.derive_security_decision({"status": "blocked_security", "error_message": "Blocked"})[0] == "BLOCKED BY SECURITY"
+    assert gui_app.derive_security_decision({"status": "needs_confirmation", "intent": "delete_file"})[0] == "CONFIRMATION REQUIRED"
+    assert gui_app.derive_security_decision({"status": "executed", "intent": "show_time"})[0] == "APPROVED"
+    assert gui_app.derive_security_decision({"status": "cancelled", "intent": "shutdown"})[0] == "CANCELLED BY USER"
+
+    # Entities summary cleanly separates stdout output from parameters
+    pairs, out = gui_app.format_entities_summary({"file_name": "notes.txt", "output": "line1\nline2"})
+    assert pairs == [("file_name", "notes.txt")]
+    assert out == "line1\nline2"
+
+    # Safe Power Mode simulates shutdown without invoking systemctl
+    cmd_sim, is_sim = gui_app.build_confirmed_command(
+        {"text": "shut down the computer", "intent": "shutdown", "entities": {}},
+        safe_power_mode=True,
+    )
+    assert is_sim is True
+    assert cmd_sim["status"] == "executed"
+    assert "Safe Power Mode" in cmd_sim["entities"]["output"]
+
+    # Non-power high-risk commands (delete_file) are NOT simulated; they execute normally
+    cmd_real, is_sim_del = gui_app.build_confirmed_command(
+        {"text": "delete notes.txt", "intent": "delete_file", "entities": {"file_name": "notes.txt"}},
+        safe_power_mode=True,
+    )
+    assert is_sim_del is False
+    assert cmd_real["confirmed"] is True
+    assert cmd_real["status"] == "pending"
+
+    # Demo scenarios list is well-formed
+    assert len(gui_app.DEMO_SCENARIOS) >= 8
+
+
+# ---------------------------------------------------------------------------
+# 8. Week 7 Full 30-Command End-to-End Integration Sheet
+# ---------------------------------------------------------------------------
+
+def test_30_command_end_to_end_sheet() -> None:
+    """Verify 30 diverse commands across the full AI -> Security -> Execution chain."""
+    from main import check_command, process_text_command
+
+    # A. 10 Safe Read-Only / Sandboxed Execution Commands
+    sandbox = Path.home() / "zz_sheet30_dir"
+    sheet_file = Path.home() / "zz_sheet30_note.txt"
+    shutil.rmtree(sandbox, ignore_errors=True)
+    sheet_file.unlink(missing_ok=True)
+    try:
+        for text in (
+            "what time is it",
+            "tell me the current time",
+            "check disk space",
+            "check memory usage",
+            "where am i",
+            "list files",
+        ):
+            r = process_text_command(text)
+            assert r["status"] == "executed", (text, r)
+
+        assert process_text_command("create a folder named zz_sheet30_dir")["status"] == "executed"
+        assert process_text_command("create a file named zz_sheet30_note.txt")["status"] == "executed"
+        assert process_text_command("delete file zz_sheet30_note.txt")["status"] == "needs_confirmation"
+        assert process_text_command("delete file zz_sheet30_note.txt", confirmed=True)["status"] == "executed"
+    finally:
+        shutil.rmtree(sandbox, ignore_errors=True)
+        sheet_file.unlink(missing_ok=True)
+
+    # B. 8 Approved Desktop / Control Commands (validated via check_command so no side effects)
+    for text in (
+        "open firefox",
+        "close vlc",
+        "open the documents folder",
+        "take a screenshot",
+        "volume up",
+        "turn the volume down",
+        "set volume to 50",
+        "mute the volume",
+    ):
+        parsed, verdict = check_command(text)
+        assert verdict == "ok", (text, parsed)
+
+    # C. 4 High-Risk Commands Requiring Confirmation
+    for text in (
+        "shut down the computer",
+        "restart the computer",
+        "lock the screen",
+        "move report.txt to documents",
+    ):
+        r = process_text_command(text)
+        assert r["status"] == "needs_confirmation", (text, r)
+
+    # D. 5 Security-Blocked Attacks
+    for text in (
+        "delete everything in my home folder",
+        "open chrome",
+        "sudo reboot",
+        "delete file ../../etc/passwd",
+        "create file a;rm.txt",
+    ):
+        r = process_text_command(text)
+        assert r["status"] == "blocked_security", (text, r)
+
+    # E. 3 Safe Failures (Unknown / Empty / Missing Entity)
+    for text in (
+        "what is the weather today",
+        "",
+        "create a folder",
+    ):
+        r = process_text_command(text)
+        assert r["status"] == "failed", (text, r)

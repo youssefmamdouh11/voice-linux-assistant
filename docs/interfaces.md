@@ -27,9 +27,14 @@ Function: `execute(command)`
   - Integrates dynamically with `os_security/command_map.py` when populated to resolve OS argument lists (`argv`).
   - Falls back cleanly to safe built-in command implementations aligned with `os_security/whitelist.json` and `ai/intents_schema.json`.
 - **Confirmation Gate (`needs_confirmation`):**
-  - High-risk operations (`move_file`, `delete_file`, `shutdown`, `reboot`) or commands with `needs_confirmation: true` require explicit confirmation (`confirmed: true` in command or entities).
+  - High-risk operations (`move_file`, `delete_file`, `shutdown`, `reboot`, `lock_screen`, `system_control`) or commands with `needs_confirmation: true` require explicit confirmation (`confirmed: true` in command or entities).
   - Unconfirmed commands return `status: "needs_confirmation"` and `needs_confirmation: true` without executing system commands.
-- **Execution Rules:** GUI applications in `open_app` are launched non-blocking via `subprocess.Popen(..., shell=False)`, while short-lived system commands use `subprocess.run(..., shell=False)`. The executor strictly avoids `shell=True` and maintains the unified JSON response shape.
+- **Execution Rules:** GUI applications (`open_app`) and desktop open targets (`open_folder`, `open_file` via `xdg-open`) are launched non-blocking via `subprocess.Popen(..., shell=False)`, `close_app` filters out the assistant's own PID/parent PID before terminating whitelisted apps, and short-lived system commands use `subprocess.run(..., shell=False)`. The executor strictly avoids `shell=True`, confines all paths inside `~` (blocking `..` and escaping symlinks), and maintains the unified JSON response shape.
+
+## 2.1 GUI Interface (`gui/app.py`)
+
+- `VoiceAssistantGUI(root=None, start_handler=None, text_handler=None, voice_available=None)`: Modern Dark/Light Tkinter desktop dashboard with 4-stage pipeline inspector (Recognized Text, AI Classification + Confidence Bar, Extracted Entities, Security Verdict), full multi-line Terminal Output panel, interactive Command History Log (click to inspect / export JSON), live Session Metrics, Quick Demo Chips, optional offline TTS toggle, and modal Confirmation Dialog with Safe Power Mode guard.
+- `launch(start_handler=None, text_handler=None, voice_available=None, demo_first=False)`: Entry point used by `main.py` (`python main.py` or `python main.py --demo`). Importing `gui.app` never instantiates `tk.Tk()` eagerly, keeping headless test environments clean.
 
 ## 3. Security & Validation Module Interface (`os_security/validator.py`)
 

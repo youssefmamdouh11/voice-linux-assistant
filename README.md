@@ -24,14 +24,19 @@ The first run downloads the Whisper model once (about 150 MB for `base`). After 
 
 | Command | What it does |
 |---|---|
-| `python main.py` | Opens the GUI. Press **Start Listening** (push-to-talk) and speak. |
+| `python main.py` | Opens the modern Dark/Light GUI (Voice Push-to-Talk, live Command Input bar, Quick Chips, 4-stage Pipeline Inspector, History Log). |
+| `python main.py --demo` | Opens the GUI and runs the first demo command automatically. |
 | `python main.py --text "open firefox"` | Runs one typed command in the terminal (no microphone). |
+| `python main.py --text "what time is it" --json` | Runs one typed command and prints raw JSON output. |
 | `python main.py --voice` | Terminal loop. Say **"hey linux"**, then your command. |
 | `python main.py --voice --push-to-talk` | Terminal loop. Press Enter, then speak. |
 
-Examples to say: *open firefox*, *close vlc*, *open the documents folder*, *create a folder named demo*,
-*what time is it*, *check disk space*, *set volume to 50*, *take a screenshot*, *delete file notes.txt* (asks for confirmation),
-*shut down the computer* (asks for confirmation), *delete everything in my home folder* (blocked).
+Examples to say or type: *open firefox*, *close vlc*, *open the documents folder*, *create a folder named demo*,
+*what time is it*, *check disk space*, *set volume to 50*, *mute the volume*, *unmute the volume*,
+*take a screenshot*, *delete file notes.txt* (asks for confirmation), *shut down the computer* (asks for confirmation),
+*delete everything in my home folder* (blocked).
+
+> **Optional Offline Voice Feedback (TTS):** Install `speech-dispatcher` or `espeak-ng` (`sudo apt install -y espeak-ng`) and toggle **TTS: On** in the GUI header for spoken confirmations.
 
 ## 3. Tests
 
@@ -59,5 +64,14 @@ python speech/week1_mic_check.py mic   # microphone check (needs a microphone)
 * Only the 6 allowed apps open: firefox, gedit, terminal, nautilus, calculator, vlc.
 * Files and folders stay inside the home folder. Delete, move, shutdown, reboot and lock ask the user first.
 * Dangerous sentences (sudo, rm -rf, "delete everything", chmod, ssh ...) are blocked before any command is chosen.
+
+## 6. Team Linux Helwan
+
+| Team | Members | Scope |
+|---|---|---|
+| Speech & Audio | Mazen Sameh (M&C), Omar Ashraf (S&C) | `speech/` (audio capture, silence detection, wake word, offline Whisper STT) |
+| AI | Youssef Mohamed (M&C), Nour El-Din Mohamed (M&C) | `ai/` (dataset, TF-IDF + Logistic Regression classifier, entity extraction, JSON schema & parser) |
+| OS & Security | Riad Farag Abdelaziz (S&C), Youssef Mahmoud (S&C — Team Leader) | `os_security/`, `requirements.txt` (validator, whitelist/blacklist, command map, setup guide) |
+| Execution & GUI | Youssef Mamdouh (S&C), Zeyad Ibrahim (S&C) | `execution/`, `gui/`, `main.py`, `tests/test_execution.py`, `docs/interfaces.md` |
 
 See `docs/interfaces.md` for the data formats and `docs/test_results.md` for the measured results.
