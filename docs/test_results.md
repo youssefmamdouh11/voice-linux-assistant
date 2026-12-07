@@ -2,13 +2,13 @@
 
 Run on **Ubuntu 22.04.5 LTS Desktop (VMware Workstation Pro, Python 3.10.12)** against branch `feature/execution-gui-youssef`, using typed commands and mocked audio/desktop hooks where noted (no live microphone, no Whisper model weights loaded during unit tests).
 
-## Automated tests: 58 test functions, all passing
+## Automated tests: 59 test functions, all passing
 
 | File | Tests | What it checks |
 |---|---|---|
 | `tests/test_ai.py` | 7 | 28 typed sentences map to the right intent, 14 entity extractions, accuracy on 88 new sentences, unrelated sentences become `unknown`, clear error when a name is missing, confirmation flags, the parser never crashes |
 | `tests/test_ai_schema.py` | 19 | JSON schema validation: valid cases, missing entities, unknown intents, wrong types |
-| `tests/test_execution.py` | 17 | All system info intents & aliases (`date`, `df -h`, `free -h`, `pwd`, `hostname -I`, `uptime -p`), full file/folder lifecycle (`mkdir`, `touch`, write/append content, `read_file`, `ls`, `cp`, `mv`, `rm`), confirmation gate for all 6 high-risk intents, 20+ safe Ubuntu desktop apps & Firefox URL/search launching (`shell=False`), safe `close_app` self-PID protection, path traversal & symlink-escape blocks, shell operator & unsafe URL-scheme defense, read-only & non-existent edge cases, `adjust_volume` (`mute`/`unmute`/levels), GUI helper / Guidebook / Voice Reply / Safe Power logic, **30-command end-to-end integration sheet**, **natural conversational speech understanding & fail-closed chaining**, and **live voice-level meter scaling & frame capture callback** |
+| `tests/test_execution.py` | 18 | All system info intents & aliases (`date`, `df -h`, `free -h`, `pwd`, `hostname -I`, `uptime -p`), full file/folder lifecycle (`mkdir`, `touch`, write/append content, `read_file`, `ls`, `cp`, `mv`, `rm`), confirmation gate for all 6 high-risk intents, 20+ safe Ubuntu desktop apps & Firefox URL/search launching (`shell=False`), safe `close_app` self-PID protection, path traversal & symlink-escape blocks, shell operator & unsafe URL-scheme defense, read-only & non-existent edge cases, `adjust_volume` (`mute`/`unmute`/levels), GUI helper / Guidebook / Voice Reply / Safe Power logic, **30-command end-to-end integration sheet**, **natural conversational speech understanding & fail-closed chaining**, **live voice-level meter scaling & frame capture callback**, and **full Egyptian Arabic dialect command coverage & Arabic security blocks** |
 | `tests/test_main.py` | 4 | Real execution of harmless commands, create and delete with confirmation, blocked demo scenes, empty and unknown input |
 | `tests/test_security.py` | 5 | 30 dangerous spoken sentences never reach the executor, 19 normal commands are approved, risky ones ask for confirmation |
 | `tests/test_speech.py` | 6 | Silence detection logic, text cleanup, wake phrase, wake word loop, pipeline wrapper (fake audio) |

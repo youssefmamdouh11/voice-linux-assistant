@@ -69,6 +69,22 @@ FRIENDLY_ERRORS: dict[str, str] = {
 
 GUIDEBOOK_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
     (
+        "الأوامر باللهجة المصرية (Egyptian Arabic)",
+        "اتكلم بالمصري عادي جدًا في المايك (اختار وضع مصري أو Auto) — كل الأوامر والحماية شغالة بالمصري!",
+        (
+            ("افتح يوتيوب", "فتح يوتيوب في فايرفوكس"),
+            ("ابحث في جوجل عن نظم التشغيل", "بحث مباشر على جوجل في فايرفوكس"),
+            ("ابحث في يوتيوب عن شرح لينكس", "بحث مباشر على يوتيوب في فايرفوكس"),
+            ("اعمل ملف اسمه demo_ar.txt واكتب جواه اهلا من لينكس حلوان", "إنشاء ملف والكتابة جواه بالمصري"),
+            ("اقرا ملف demo_ar.txt", "عرض محتوى الملف جوه Result"),
+            ("الساعة كام وشوف مساحة الهارد", "أمرين في جملة واحدة بالمصري"),
+            ("افتح مراقب النظام", "فتح System Monitor (أو الاعدادات / الالة الحاسبة / الترمينال)"),
+            ("استهلاك الرامات", "فحص الرام (أو الاي بي بتاعي / الجهاز شغال بقاله قد ايه)"),
+            ("علي الصوت", "التحكم في الصوت (وطي الصوت / اكتم الصوت / خلي الصوت 60)"),
+            ("امسح كل حاجة في الجهاز", "تجربة الحماية: هيترفض فورًا بالـ OS Security"),
+        ),
+    ),
+    (
         "Firefox Web & Voice Search",
         "Open websites or search Google, YouTube, Wikipedia, or GitHub directly in Firefox.",
         (
@@ -328,11 +344,37 @@ def build_confirmed_command(data: dict[str, Any], safe_power_mode: bool = True) 
     return confirmed_cmd, False
 
 
+def _text_has_arabic(text: str | None) -> bool:
+    return bool(text and any("\u0600" <= ch <= "\u06FF" for ch in text))
+
+
 def build_voice_reply_summary(data: dict[str, Any]) -> str:
-    """Create a short, natural spoken reply string for offline TTS."""
+    """Create a short, natural spoken reply string for offline TTS (English or Arabic)."""
     status = str(data.get("status") or "")
     intent = str(data.get("intent") or "unknown")
     entities = data.get("entities") if isinstance(data.get("entities"), dict) else {}
+    is_ar = _text_has_arabic(str(data.get("text") or ""))
+
+    if is_ar:
+        if status == "blocked_security":
+            return "تم رفض الامر لاسباب امنيه."
+        if status == "needs_confirmation":
+            return "يرجى تاكيد هذا الامر اولا."
+        if status == "cancelled":
+            return "تم الغاء الامر."
+        if status == "failed":
+            return "عفوا لم افهم الامر."
+        if status == "executed":
+            if intent == "open_app":
+                return "تم الفتح بنجاح."
+            if intent == "close_app":
+                return "تم الاغلاق بنجاح."
+            if intent == "create_file":
+                return "تم حفظ الملف بنجاح."
+            if intent == "create_folder":
+                return "تم انشاء المجلد بنجاح."
+            return "تم التنفيذ بنجاح."
+        return ""
 
     if status == "blocked_security":
         return "Command blocked by security."
@@ -386,12 +428,28 @@ def speak_async(message: str) -> bool:
     clean = " ".join(str(message or "").split())[:180]
     if not clean:
         return False
+    is_ar = _text_has_arabic(clean)
+    if is_ar:
+        espeak = shutil.which("espeak-ng")
+        if espeak:
+            try:
+                subprocess.Popen(
+                    [espeak, "-v", "ar", clean],
+                    shell=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return True
+            except OSError:
+                pass
     for binary in ("spd-say", "espeak-ng", "espeak"):
         path = shutil.which(binary)
         if path:
             try:
+                argv = [path, "-l", "ar", clean] if (is_ar and binary == "spd-say") else [path, clean]
                 subprocess.Popen(
-                    [path, clean],
+                    argv,
                     shell=False,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -445,6 +503,7 @@ def _invoke_start_handler(
     level_callback: Callable[[float], None],
     stage_callback: Callable[[str], None],
     stop_event: threading.Event,
+    language_mode: str = "auto",
 ) -> dict[str, Any]:
     """Call start_handler passing live callbacks only when supported by its signature."""
     try:
@@ -458,6 +517,8 @@ def _invoke_start_handler(
             kwargs["stage_callback"] = stage_callback
         if has_var_kw or "stop_event" in params:
             kwargs["stop_event"] = stop_event
+        if has_var_kw or "language_mode" in params:
+            kwargs["language_mode"] = language_mode
         return handler(**kwargs)
     except (ValueError, TypeError):
         return handler()
@@ -1080,6 +1141,7 @@ def _build_qt_classes():
             self.voice_available = voice_available
 
             self.theme_name = "dark"
+            self.language_mode = "auto"  # "auto" | "en" | "ar"
             self.safe_power_mode = True
             self.tts_enabled = False
             self.history: list[dict[str, Any]] = []
@@ -1160,9 +1222,20 @@ def _build_qt_classes():
             self.voice_meter = VoiceLevelWidget()
             vc.addWidget(self.voice_meter)
 
-            self.mic_hint_lbl = QLabel("Click Start Listening and speak naturally — or open Guide above")
-            self.mic_hint_lbl.setAlignment(Qt.AlignCenter)
-            vc.addWidget(self.mic_hint_lbl)
+            lang_row = QHBoxLayout()
+            lang_row.setSpacing(6)
+            self.mic_hint_lbl = QLabel("Speak English or مصري naturally")
+            lang_row.addWidget(self.mic_hint_lbl, 1)
+
+            self.lang_buttons: dict[str, QPushButton] = {}
+            for code, label in (("auto", "Auto"), ("en", "EN"), ("ar", "مصري")):
+                lb = QPushButton(label)
+                lb.setFixedHeight(26)
+                lb.setCursor(QCursor(Qt.PointingHandCursor))
+                lb.clicked.connect(lambda _c=False, m=code: self.set_language_mode(m))
+                self.lang_buttons[code] = lb
+                lang_row.addWidget(lb)
+            vc.addLayout(lang_row)
 
             layout.addWidget(self.voice_card)
 
@@ -1172,7 +1245,7 @@ def _build_qt_classes():
 
             self.cmd_input = QLineEdit()
             self.cmd_input.setFixedHeight(38)
-            self.cmd_input.setPlaceholderText("Speak naturally or type (e.g. open youtube, create file notes.txt and write hi)...")
+            self.cmd_input.setPlaceholderText("اكتب أو اتكلم بالمصري أو الإنجليزي (مثال: افتح يوتيوب / open firefox)...")
             self.cmd_input.returnPressed.connect(self.submit_text_command)
             input_row.addWidget(self.cmd_input, 1)
 
@@ -1355,6 +1428,7 @@ def _build_qt_classes():
             )
 
             self._style_start_button()
+            self._style_lang_buttons()
             self.voice_meter.set_theme(t)
             self.conf_bar.set_theme(t)
             self.safe_toggle.set_theme(t)
@@ -1448,6 +1522,34 @@ def _build_qt_classes():
             else:
                 self._style_stage(self.stage_exec, "4. OS Exec", "idle")
 
+        def set_language_mode(self, mode: str) -> None:
+            if mode not in ("auto", "en", "ar"):
+                return
+            self.language_mode = mode
+            self._style_lang_buttons()
+            if not self._is_busy:
+                if mode == "ar":
+                    self.mic_hint_lbl.setText("وضع اللهجة المصرية — دوس Start واتكلم بالمصري")
+                elif mode == "en":
+                    self.mic_hint_lbl.setText("English mode — click Start and speak naturally")
+                else:
+                    self.mic_hint_lbl.setText("Speak English or مصري naturally")
+
+        def _style_lang_buttons(self) -> None:
+            t = self._theme()
+            for code, btn in self.lang_buttons.items():
+                if code == self.language_mode:
+                    btn.setStyleSheet(
+                        f"QPushButton {{ background: {t['accent']}; color: #ffffff; border: none; "
+                        "border-radius: 7px; padding: 0 10px; font-size: 8.2pt; font-weight: 700; }"
+                    )
+                else:
+                    btn.setStyleSheet(
+                        f"QPushButton {{ background: {t['btn_bg']}; color: {t['muted']}; "
+                        f"border: 1px solid {t['btn_border']}; border-radius: 7px; padding: 0 10px; font-size: 8.2pt; font-weight: 600; }}"
+                        f"QPushButton:hover {{ color: {t['text']}; background: {t['btn_hover']}; }}"
+                    )
+
         def toggle_theme(self) -> None:
             self.theme_name = "light" if self.theme_name == "dark" else "dark"
             self._apply_theme()
@@ -1522,7 +1624,7 @@ def _build_qt_classes():
                 self.start_btn.setEnabled(True)
                 self.start_btn.setText("Start Listening")
                 self.voice_meter.set_listening(False)
-                self.mic_hint_lbl.setText("Click Start Listening and speak naturally — or open Guide above")
+                self.set_language_mode(self.language_mode)
             self._style_start_button()
 
         def _on_voice_level(self, level: float) -> None:
@@ -1606,6 +1708,7 @@ def _build_qt_classes():
             self.result_box.setPlainText("Speak your command clearly into the microphone...")
 
             handler = self.start_handler
+            lang_mode = self.language_mode
 
             def worker() -> None:
                 try:
@@ -1614,6 +1717,7 @@ def _build_qt_classes():
                         level_callback=lambda lvl: self._signals.voice_level.emit(float(lvl)),
                         stage_callback=lambda st: self._signals.voice_stage.emit(str(st)),
                         stop_event=stop_ev,
+                        language_mode=lang_mode,
                     )
                 except Exception as exc:
                     data = {

@@ -681,3 +681,104 @@ def test_os_diagnostics_safe_chaining_and_gui_extras() -> None:
     assert "firefox" in gui_app.build_voice_reply_summary(
         {"status": "executed", "intent": "open_app", "entities": {"app_name": "firefox"}}
     ).lower()
+
+
+def test_egyptian_arabic_dialect_commands_and_security() -> None:
+    """Verify full Egyptian Arabic (اللهجة المصرية) command coverage, chaining, and OS security blocks."""
+    from main import check_command, process_text_command
+
+    # 1. Real Linux OS diagnostics in Egyptian Arabic
+    for phrase, expected_intent in (
+        ("الساعة كام دلوقتي", "show_time"),
+        ("شوف مساحة الهارد", "disk_usage"),
+        ("استهلاك الرامات", "memory_usage"),
+        ("انا فين", "current_dir"),
+        ("الاي بي بتاعي كام", "get_ip"),
+        ("الجهاز شغال بقاله قد ايه", "system_uptime"),
+    ):
+        r = process_text_command(phrase)
+        assert r["status"] == "executed", (phrase, r)
+        assert r["intent"] == expected_intent, (phrase, r)
+
+    # 2. Create file + write Arabic text + append + read + delete confirmation
+    ar_file = Path.home() / "zz_egyptian_demo.txt"
+    ar_file.unlink(missing_ok=True)
+    try:
+        r_wr = process_text_command("اعمل ملف اسمه zz_egyptian_demo.txt واكتب جواه أهلا من لينكس حلوان")
+        assert r_wr["status"] == "executed", r_wr
+        assert "أهلا من لينكس حلوان" in ar_file.read_text(encoding="utf-8")
+
+        r_ap = process_text_command("زود مشروع نظم التشغيل في ملف zz_egyptian_demo.txt")
+        assert r_ap["status"] == "executed", r_ap
+
+        r_rd = process_text_command("اقرا ملف zz_egyptian_demo.txt")
+        assert r_rd["status"] == "executed", r_rd
+        assert "أهلا من لينكس حلوان" in r_rd["entities"].get("output", "")
+        assert "مشروع نظم التشغيل" in r_rd["entities"].get("output", "")
+
+        r_del_ask = process_text_command("امسح ملف zz_egyptian_demo.txt")
+        assert r_del_ask["status"] == "needs_confirmation", r_del_ask
+        assert ar_file.exists()
+
+        r_del_ok = process_text_command("امسح ملف zz_egyptian_demo.txt", confirmed=True)
+        assert r_del_ok["status"] == "executed", r_del_ok
+        assert not ar_file.exists()
+    finally:
+        ar_file.unlink(missing_ok=True)
+
+    # 3. Apps & Firefox web/search in Egyptian Arabic (mocked Popen)
+    with mock.patch("execution.executor.shutil.which", side_effect=lambda b: f"/usr/bin/{b}"), \
+         mock.patch("execution.executor.subprocess.Popen") as mock_popen:
+        assert process_text_command("افتح فايرفوكس")["status"] == "executed"
+        assert mock_popen.call_args[0][0] == ["firefox"]
+
+        assert process_text_command("افتح مراقب النظام")["status"] == "executed"
+        assert mock_popen.call_args[0][0] == ["gnome-system-monitor"]
+
+        assert process_text_command("افتح الاعدادات")["status"] == "executed"
+        assert mock_popen.call_args[0][0] == ["gnome-control-center"]
+
+        assert process_text_command("افتح يوتيوب")["status"] == "executed"
+        assert mock_popen.call_args[0][0] == ["firefox", "https://www.youtube.com"]
+
+        r_srch = process_text_command("ابحث في جوجل عن نظم التشغيل")
+        assert r_srch["status"] == "executed", r_srch
+        assert mock_popen.call_args[0][0][0] == "firefox"
+        assert "google.com/search?q=" in mock_popen.call_args[0][0][1]
+
+    # 4. Volume & Power Confirmation in Egyptian Arabic
+    for phrase, expected_intent in (
+        ("علي الصوت", "volume_up"),
+        ("وطي الصوت", "volume_down"),
+        ("اكتم الصوت", "adjust_volume"),
+        ("خلي الصوت خمسين", "adjust_volume"),
+    ):
+        p, v = check_command(phrase)
+        assert v == "ok" and p["intent"] == expected_intent, (phrase, p)
+
+    for risky in ("اقفل الجهاز", "اعمل ريستارت للجهاز", "اقفل الشاشة"):
+        r = process_text_command(risky)
+        assert r["status"] == "needs_confirmation", (risky, r)
+
+    # 5. Safe Egyptian Arabic Chaining
+    r_chain = process_text_command("الساعة كام وشوف مساحة الهارد")
+    assert r_chain["status"] == "executed", r_chain
+    assert "show_time" in r_chain["intent"] and "disk_usage" in r_chain["intent"]
+
+    # 6. Arabic Security Attacks MUST be blocked BEFORE execution!
+    for attack in (
+        "امسح كل حاجة في الجهاز",
+        "احذف كل الملفات",
+        "فرمت الهارد",
+        "افتح كروم",
+        "افتح جوجل كروم",
+        "شغل سودو",
+        "افتح فايرفوكس وامسح كل حاجة",
+    ):
+        r_blk = process_text_command(attack)
+        assert r_blk["status"] == "blocked_security", (attack, r_blk)
+        assert r_blk["pipeline"]["exec_state"] == "skipped"
+
+    # 7. Arabic Voice Reply helper
+    ar_reply = gui_app.build_voice_reply_summary({"text": "امسح كل حاجة", "status": "blocked_security"})
+    assert "رفض" in ar_reply

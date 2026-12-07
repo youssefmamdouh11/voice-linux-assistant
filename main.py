@@ -24,6 +24,12 @@ import time
 from typing import Callable, Iterable
 
 from ai.parser import parse_voice_command
+from execution.egyptian_nlp import (
+    detect_arabic_security_threat,
+    has_arabic,
+    resolve_egyptian_command,
+    split_arabic_chain,
+)
 from execution.executor import execute
 from os_security.validator import CommandValidator
 
@@ -390,12 +396,16 @@ def check_command(raw_text: str):
 
     t_sec0 = time.perf_counter()
     sentence_check = _validator.validate_text(text)
+    if sentence_check["status"] != "rejected":
+        ar_threat = detect_arabic_security_threat(text)
+        if ar_threat:
+            sentence_check = _validator.validate_text(ar_threat)
     sec_ms = (time.perf_counter() - t_sec0) * 1000.0
     if sentence_check["status"] == "rejected":
         return _blocked(text, sentence_check["error"], sec_ms=sec_ms), "blocked"
 
     t_ai0 = time.perf_counter()
-    structured = resolve_structured_command(text)
+    structured = resolve_egyptian_command(text) if has_arabic(text) else resolve_structured_command(text)
     if structured is not None:
         parsed = structured
     else:
@@ -441,27 +451,39 @@ def check_command(raw_text: str):
 
 def _try_chained_commands(raw_text: str, confirmed: bool = False) -> dict | None:
     """
-    Safely execute 2–3 commands chained with 'and' / 'and then' ONLY when:
+    Safely execute 2–3 commands chained with 'and' / 'and then' (or Egyptian Arabic 'وبعدين' / 'و') ONLY when:
     1) The full raw sentence already passed validator.validate_text()
     2) The sentence is NOT a single create+write or firefox+search/browse command
     3) Every sub-clause is validated through check_command() before ANY step runs.
     """
     text = (raw_text or "").strip()
-    if not text or not re.search(r"\s+(?:and\s+then|then|and)\s+", text, re.IGNORECASE):
-        return None
-    # Single rich commands that naturally contain 'and' (file write or firefox web/search)
-    if re.search(
-        r"\b(?:create|make|new)\s+(?:a\s+)?(?:text\s+)?(?:file|note)\b.*\band\s+(?:write|put|add|say)\b",
-        text,
-        re.IGNORECASE,
-    ):
-        return None
-    if re.search(r"\bfirefox\b.*\band\s+(?:search|go\s+to|visit|open\s+(?:youtube|google|github|wikipedia|chatgpt))\b", text, re.IGNORECASE):
+    if not text:
         return None
 
-    parts = [p.strip() for p in re.split(r"\s+(?:and\s+then|then|and)\s+", text, flags=re.IGNORECASE) if p.strip()]
-    if not (2 <= len(parts) <= 3):
-        return None
+    parts: list[str]
+    if has_arabic(text):
+        ar_parts = split_arabic_chain(text)
+        if not ar_parts:
+            return None
+        parts = ar_parts
+    else:
+        if not re.search(r"\s+(?:and\s+then|then|and)\s+", text, re.IGNORECASE):
+            return None
+        if re.search(
+            r"\b(?:create|make|new)\s+(?:a\s+)?(?:text\s+)?(?:file|note)\b.*\band\s+(?:write|put|add|say)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return None
+        if re.search(
+            r"\bfirefox\b.*\band\s+(?:search|go\s+to|visit|open\s+(?:youtube|google|github|wikipedia|chatgpt))\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return None
+        parts = [p.strip() for p in re.split(r"\s+(?:and\s+then|then|and)\s+", text, flags=re.IGNORECASE) if p.strip()]
+        if not (2 <= len(parts) <= 3):
+            return None
 
     checked: list[dict] = []
     total_ai = 0.0
@@ -530,6 +552,10 @@ def process_text_command(raw_text: str, confirmed: bool = False) -> dict:
     if text:
         t_s0 = time.perf_counter()
         sent_chk = _validator.validate_text(text)
+        if sent_chk["status"] != "rejected":
+            ar_threat = detect_arabic_security_threat(text)
+            if ar_threat:
+                sent_chk = _validator.validate_text(ar_threat)
         if sent_chk["status"] == "rejected":
             return _blocked(text, sent_chk["error"], sec_ms=(time.perf_counter() - t_s0) * 1000.0)
         chained = _try_chained_commands(text, confirmed=confirmed)
@@ -985,14 +1011,76 @@ def _pick_linux_input_device():
     return None
 
 
+def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
+    """
+    Fast offline Whisper transcription supporting English ('en'), Egyptian Arabic ('ar'),
+    or automatic EN/AR detection ('auto') without modifying teammates' speech/ module.
+    Uses bounded DecodingOptions(sample_len=48, without_timestamps=True) so Arabic decoding
+    finishes in ~1.2–1.7s without endless hallucination loops.
+    """
+    import numpy as np
+    from speech.stt_whisper import clean_text, get_model, transcribe_audio
+
+    mode = str(language_mode or "auto").strip().lower()
+    if mode == "en":
+        return transcribe_audio(audio)
+
+    arr = np.asarray(audio).reshape(-1)
+    if arr.dtype == np.int16:
+        arr = arr.astype(np.float32) / 32768.0
+    else:
+        arr = arr.astype(np.float32)
+    if arr.size < int(0.3 * 16000):
+        return ""
+
+    try:
+        import whisper
+
+        model = get_model()
+        mel = whisper.log_mel_spectrogram(whisper.pad_or_trim(arr)).to(model.device)
+        if mode == "ar":
+            chosen_lang = "ar"
+        else:
+            _, probs = model.detect_language(mel)
+            ar_p = float(probs.get("ar", 0.0))
+            en_p = float(probs.get("en", 0.0))
+            chosen_lang = "ar" if (ar_p >= en_p or (ar_p >= 0.22 and en_p < 0.65)) else "en"
+
+        if chosen_lang == "en":
+            opts = whisper.DecodingOptions(
+                language="en",
+                fp16=False,
+                without_timestamps=True,
+                sample_len=48,
+            )
+            res = whisper.decode(model, mel, opts)
+            if getattr(res, "no_speech_prob", 0.0) > 0.65:
+                return ""
+            return clean_text(getattr(res, "text", "") or "")
+
+        opts = whisper.DecodingOptions(
+            language="ar",
+            fp16=False,
+            without_timestamps=True,
+            sample_len=48,
+        )
+        res = whisper.decode(model, mel, opts)
+        if getattr(res, "no_speech_prob", 0.0) > 0.65:
+            return ""
+        raw_ar = " ".join(str(getattr(res, "text", "") or "").strip().split())
+        return raw_ar.strip(".,!?;:،؛\"' ")
+    except Exception:
+        return transcribe_audio(audio)
+
+
 def _listen_linux_with_meter(
     level_callback: Callable[[float], None] | None = None,
     stage_callback: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
+    language_mode: str = "auto",
 ) -> str:
     """Capture 16 kHz mono audio on Linux with live voice meter callback, then transcribe via local Whisper."""
     import sounddevice as sd
-    from speech.stt_whisper import transcribe_audio
 
     sample_rate = 16000
     frame_samples = 480  # 30 ms
@@ -1059,13 +1147,14 @@ def _listen_linux_with_meter(
             stage_callback("transcribing")
         except Exception:
             pass
-    return transcribe_audio(audio)
+    return _transcribe_multilingual(audio, language_mode=language_mode)
 
 
 def listen_once_with_meter(
     level_callback: Callable[[float], None] | None = None,
     stage_callback: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
+    language_mode: str = "auto",
 ) -> str:
     """Record one command (streaming live voice amplitude to level_callback) and return text."""
     if _linux_sounddevice_ok():
@@ -1073,6 +1162,7 @@ def listen_once_with_meter(
             level_callback=level_callback,
             stage_callback=stage_callback,
             stop_event=stop_event,
+            language_mode=language_mode,
         )
     if _is_wsl() and importlib.util.find_spec("whisper") is not None:
         return _listen_via_wsl_host_mic()
@@ -1090,6 +1180,7 @@ def voice_command_for_gui(
     level_callback: Callable[[float], None] | None = None,
     stage_callback: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
+    language_mode: str = "auto",
 ) -> dict:
     """Used by the GUI Start button: listen with live level meter, transcribe, then run the pipeline."""
     t_v0 = time.perf_counter()
@@ -1097,6 +1188,7 @@ def voice_command_for_gui(
         level_callback=level_callback,
         stage_callback=stage_callback,
         stop_event=stop_event,
+        language_mode=language_mode,
     )
     voice_ms = round((time.perf_counter() - t_v0) * 1000.0, 1)
     if not text:
