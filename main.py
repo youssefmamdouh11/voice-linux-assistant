@@ -9,6 +9,7 @@ Pipeline:  speech -> AI parser -> security (sentence check, then intent check) -
 """
 import argparse
 import collections
+import difflib
 import glob
 import importlib.util
 import json
@@ -92,7 +93,7 @@ _KNOWN_WEBSITES: dict[str, str] = {
 
 _EXPANDED_APP_SYNONYMS: tuple[tuple[str, str], ...] = (
     (r"\b(?:system\s*settings|control\s*panel|wifi\s*settings|ubuntu\s*settings|settings)\b", "settings"),
-    (r"\b(?:system\s*monitor|task\s*manager|process\s*monitor|cpu\s*monitor|activity\s*monitor)\b", "system-monitor"),
+    (r"\b(?:system\s*monitor|task\s*manager|process\s*monitor|running\s*processes|cpu\s*monitor|activity\s*monitor)\b", "system-monitor"),
     (r"\b(?:libreoffice\s*writer|word\s*processor|document\s*editor|writer)\b", "writer"),
     (r"\b(?:libreoffice\s*calc|spreadsheet|spreadsheets|excel)\b", "calc"),
     (r"\b(?:libreoffice\s*impress|powerpoint|presentations?|slides)\b", "impress"),
@@ -210,10 +211,10 @@ def resolve_structured_command(raw_text: str) -> dict | None:
     if _BLOCKED_APP_GUARD_RE.search(low):
         return None
 
-    # 1. Create file AND write content inside it
+    # 1. Create file AND write content inside it (supports multi-word filenames too!)
     m = re.search(
         r"\b(?:create|make|new)\s+(?:a\s+)?(?:text\s+)?(?:file|note)\s+"
-        r"(?:(?:named|called)\s+)?([^\s,]+)\s+"
+        r"(?:(?:named|called)\s+)?(.+?)\s+"
         r"(?:and\s+)?(?:write|put|add|say|saying|with\s+(?:content|text)|containing)\s+(.+)$",
         clean,
         re.IGNORECASE,
@@ -223,6 +224,27 @@ def resolve_structured_command(raw_text: str) -> dict | None:
         content = m.group(2).strip().strip("\"'")
         if fname and content:
             return _make_parsed(raw_text, "create_file", {"file_name": fname, "content": content}, 0.96)
+
+    # 1b. Create empty file or folder with multi-word names ("make a new file called my report")
+    m_cf = re.search(
+        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|note)\s+(?:named|called)\s+(.+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_cf and " " in m_cf.group(1).strip():
+        fname = _ensure_filename(m_cf.group(1))
+        if fname:
+            return _make_parsed(raw_text, "create_file", {"file_name": fname}, 0.94)
+
+    m_cd = re.search(
+        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+(?:named|called)\s+(.+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_cd and " " in m_cd.group(1).strip():
+        folder = re.sub(r"\s+", "_", m_cd.group(1).strip().strip("\"'.,!?"))
+        if folder:
+            return _make_parsed(raw_text, "create_folder", {"folder_name": folder}, 0.94)
 
     # e.g. "write hello world in notes.txt" / "append new line to demo.txt"
     m = re.search(
@@ -305,14 +327,28 @@ def resolve_structured_command(raw_text: str) -> dict | None:
                 )
 
     # 5. Expanded Ubuntu Desktop apps (open or close, never hijacking folder commands)
-    if not re.search(r"\b(?:folder|directory)\b", low):
+    if not re.search(r"\b(?:folder|directory|file)\b", low):
         is_close = bool(re.search(r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b", low))
-        is_open = bool(re.search(r"\b(?:open|launch|start|run|show|bring\s+up|need|want)\b", low))
+        is_open = bool(re.search(r"\b(?:open|launch|start|run|show|bring\s+up|need|want|visit|go\s+to)\b", low))
         if is_close or is_open:
             for pat, app_key in _EXPANDED_APP_SYNONYMS:
                 if re.search(pat, low):
                     intent = "close_app" if is_close else "open_app"
                     return _make_parsed(raw_text, intent, {"app_name": app_key}, 0.95)
+            # Fuzzy Whisper spelling repair on apps & websites ("open firefoks", "open yutube")
+            _ignore_toks = {
+                "open", "close", "launch", "start", "show", "visit", "bring", "need", "want",
+                "documents", "downloads", "desktop", "pictures", "music", "videos", "home",
+                "please", "file", "folder", "files", "weather", "today", "screen", "volume",
+            }
+            for tok in re.findall(r"[a-z0-9]+", low):
+                if len(tok) < 5 or tok in _ignore_toks:
+                    continue
+                m_fuz = difflib.get_close_matches(tok, _FUZZY_EN_TARGETS.keys(), n=1, cutoff=0.76)
+                if m_fuz:
+                    t_intent, t_ents = _FUZZY_EN_TARGETS[m_fuz[0]]
+                    final_intent = "close_app" if (is_close and t_intent == "open_app" and "url" not in t_ents) else t_intent
+                    return _make_parsed(raw_text, final_intent, dict(t_ents), 0.90)
 
     # 6. Extra real OS diagnostics already whitelisted in validator.py
     if re.search(r"\b(?:ip\s*address|my\s+ip|check\s+ip|show\s+ip|network\s+ip|local\s+ip)\b", low):
@@ -327,6 +363,149 @@ def resolve_structured_command(raw_text: str) -> dict | None:
         if 0 <= lvl <= 100:
             return _make_parsed(raw_text, "adjust_volume", {"value": lvl}, 0.95)
 
+    return None
+
+
+_FUZZY_EN_TARGETS: dict[str, tuple[str, dict]] = {
+    "firefox": ("open_app", {"app_name": "firefox"}),
+    "browser": ("open_app", {"app_name": "firefox"}),
+    "terminal": ("open_app", {"app_name": "terminal"}),
+    "calculator": ("open_app", {"app_name": "calculator"}),
+    "gedit": ("open_app", {"app_name": "gedit"}),
+    "notepad": ("open_app", {"app_name": "gedit"}),
+    "nautilus": ("open_app", {"app_name": "nautilus"}),
+    "settings": ("open_app", {"app_name": "settings"}),
+    "thunderbird": ("open_app", {"app_name": "thunderbird"}),
+    "rhythmbox": ("open_app", {"app_name": "rhythmbox"}),
+    "shotwell": ("open_app", {"app_name": "shotwell"}),
+    "libreoffice": ("open_app", {"app_name": "libreoffice"}),
+    "calendar": ("open_app", {"app_name": "calendar"}),
+    "youtube": ("open_app", {"app_name": "firefox", "url": "https://www.youtube.com"}),
+    "google": ("open_app", {"app_name": "firefox", "url": "https://www.google.com"}),
+    "github": ("open_app", {"app_name": "firefox", "url": "https://github.com"}),
+    "wikipedia": ("open_app", {"app_name": "firefox", "url": "https://www.wikipedia.org"}),
+    "chatgpt": ("open_app", {"app_name": "firefox", "url": "https://chatgpt.com"}),
+    "whatsapp": ("open_app", {"app_name": "firefox", "url": "https://web.whatsapp.com"}),
+    "facebook": ("open_app", {"app_name": "firefox", "url": "https://www.facebook.com"}),
+}
+
+_EN_SEMANTIC_INTENTS: tuple[tuple[str, dict, tuple[str, ...]], ...] = (
+    ("volume_up", {}, (
+        "i can barely hear anything", "too quiet make it louder", "boost the audio up",
+        "cant hear anything turn up sound", "increase sound volume",
+    )),
+    ("volume_down", {}, (
+        "it is way too loud in here", "too noisy turn it down", "lower the sound please",
+        "reduce audio level", "my ears hurt lower volume",
+    )),
+    ("adjust_volume", {"action": "mute"}, (
+        "silence everything", "no sound at all", "mute all audio", "quiet please mute",
+    )),
+    ("adjust_volume", {"action": "unmute"}, (
+        "bring back the audio", "unmute my sound", "turn audio back on",
+    )),
+    ("disk_usage", {}, (
+        "how much storage space is remaining", "how much space left on hard drive",
+        "is my storage getting full", "check hard disk capacity",
+    )),
+    ("memory_usage", {}, (
+        "how much ram is my pc using", "check my memory consumption",
+        "is my computer running out of ram", "ram usage right now",
+    )),
+    ("show_time", {}, (
+        "tell me what clock says", "current date and time", "what day is today",
+    )),
+    ("get_ip", {}, (
+        "what is my network address", "show local ip", "find my ip address",
+    )),
+    ("system_uptime", {}, (
+        "how long has my computer been running", "check uptime of linux", "when did my pc boot",
+    )),
+    ("screenshot", {}, (
+        "take a picture of my screen", "capture desktop image", "save a screenshot now",
+    )),
+    ("open_app", {"app_name": "system-monitor"}, (
+        "show me running processes", "check cpu and processes", "open task manager",
+    )),
+    ("open_app", {"app_name": "settings"}, (
+        "i want to check my wifi settings", "change system preferences", "open ubuntu settings",
+    )),
+    ("open_app", {"app_name": "calculator"}, (
+        "i need to calculate some numbers", "do quick math calculation",
+    )),
+    ("open_app", {"app_name": "gedit"}, (
+        "i want to write down some text", "give me something to type notes in",
+    )),
+    ("open_app", {"app_name": "firefox"}, (
+        "i want to browse online websites", "let me surf the internet",
+    )),
+    ("open_app", {"app_name": "vlc"}, (
+        "i want to watch a video file", "play a movie on my pc",
+    )),
+    ("open_app", {"app_name": "nautilus"}, (
+        "show me my home folders", "browse directories on my computer",
+    )),
+)
+
+
+_EN_STOPWORDS: frozenset[str] = frozenset({
+    "what", "is", "are", "the", "my", "in", "on", "of", "to", "a", "an",
+    "it", "i", "me", "for", "do", "how", "can", "could", "would", "please",
+    "today", "now", "here", "this", "that", "there", "be", "has", "have", "much",
+})
+
+
+def _semantic_english_fallback(raw_text: str) -> dict | None:
+    """Free-form English fuzzy + semantic fallback (strictly after security checks)."""
+    clean = normalize_spoken_text(raw_text).lower()
+    if not clean or _BLOCKED_APP_GUARD_RE.search(clean):
+        return None
+    words = [w for w in re.findall(r"[a-z0-9]+", clean) if len(w) >= 2]
+    if not words:
+        return None
+
+    # 1) Fuzzy open/close app or website typo repair ("open firefoks", "open yutube")
+    is_close = bool(re.search(r"\b(?:close|quit|exit|stop|kill)\b", clean))
+    is_open = bool(re.search(r"\b(?:open|launch|start|run|show|visit|go)\b", clean))
+    if is_open or is_close:
+        for tok in words:
+            if len(tok) < 4 or tok in ("open", "close", "launch", "start", "file", "folder", "please", "weather", "today"):
+                continue
+            m = difflib.get_close_matches(tok, _FUZZY_EN_TARGETS.keys(), n=1, cutoff=0.76)
+            if m:
+                t_intent, t_ents = _FUZZY_EN_TARGETS[m[0]]
+                final_intent = "close_app" if (is_close and t_intent == "open_app" and "url" not in t_ents) else t_intent
+                return _make_parsed(raw_text, final_intent, dict(t_ents), 0.88)
+
+    # 2) Free-form semantic concept similarity on meaningful content words only
+    content_words = [w for w in words if w not in _EN_STOPWORDS]
+    if not content_words:
+        return None
+
+    best_score = 0.0
+    best_match: tuple[str, dict] | None = None
+    for intent, ents, examples in _EN_SEMANTIC_INTENTS:
+        for ex in examples:
+            ex_content = [w for w in ex.split() if w not in _EN_STOPWORDS]
+            if not ex_content:
+                continue
+            seq = difflib.SequenceMatcher(None, clean, ex).ratio()
+            matched = 0.0
+            for ew in ex_content:
+                bt = max((difflib.SequenceMatcher(None, ew, w).ratio() for w in content_words), default=0.0)
+                if bt >= 0.82:
+                    matched += bt
+            cov = matched / len(ex_content)
+            if cov < 0.50:
+                continue
+            score = 0.35 * seq + 0.65 * cov
+            if score > best_score:
+                best_score = score
+                best_match = (intent, ents)
+
+    if best_match is not None and best_score >= 0.68:
+        intent, ents = best_match
+        return _make_parsed(raw_text, intent, dict(ents), round(min(0.92, best_score), 2))
     return None
 
 
@@ -410,13 +589,19 @@ def check_command(raw_text: str):
         parsed = structured
     else:
         parsed = parse_voice_command(text)
-        if parsed.get("status") == "failed" or parsed.get("intent") == "unknown":
+        low_conf = float(parsed.get("confidence") or 0.0) < 0.45
+        if parsed.get("status") == "failed" or parsed.get("intent") == "unknown" or low_conf:
             canonical = resolve_conversational_command(text)
             if canonical:
                 rewritten = parse_voice_command(canonical)
                 if rewritten.get("status") != "failed" and rewritten.get("intent") != "unknown":
-                    rewritten["text"] = text
-                    parsed = rewritten
+                    if parsed.get("status") == "failed" or parsed.get("intent") == "unknown" or float(rewritten.get("confidence") or 0.0) > float(parsed.get("confidence") or 0.0):
+                        rewritten["text"] = text
+                        parsed = rewritten
+        if (parsed.get("status") == "failed" or parsed.get("intent") == "unknown" or float(parsed.get("confidence") or 0.0) < 0.45) and not has_arabic(text):
+            sem = _semantic_english_fallback(text)
+            if sem is not None:
+                parsed = sem
     ai_ms = (time.perf_counter() - t_ai0) * 1000.0
 
     if parsed.get("status") == "failed" or parsed.get("intent") == "unknown":
@@ -425,6 +610,19 @@ def check_command(raw_text: str):
             "security_state": "skipped", "exec_ms": None, "exec_state": "skipped",
         }
         return parsed, "failed"
+
+    # Repair minor Whisper English spelling errors on allowed app/site names (never unblocks chrome/spotify/bash)
+    if parsed.get("intent") in ("open_app", "close_app"):
+        ents = parsed.get("entities") if isinstance(parsed.get("entities"), dict) else {}
+        raw_app = str(ents.get("app_name") or "").strip().lower()
+        if raw_app and not _BLOCKED_APP_GUARD_RE.search(raw_app):
+            from execution.executor import ALLOWED_APPS
+            if raw_app not in ALLOWED_APPS:
+                m_app = difflib.get_close_matches(raw_app, _FUZZY_EN_TARGETS.keys(), n=1, cutoff=0.76)
+                if m_app:
+                    t_intent, t_ents = _FUZZY_EN_TARGETS[m_app[0]]
+                    if parsed["intent"] == "open_app" or "url" not in t_ents:
+                        parsed["entities"] = dict(t_ents)
 
     t_sec1 = time.perf_counter()
     intent_check = _validator.validate(parsed)
@@ -848,6 +1046,20 @@ def _listen_via_wsl_host_mic() -> str:
             pass
 
 
+def _preferred_local_whisper_size() -> str:
+    """Use locally cached 'small' model when already downloaded (much better Arabic & English accuracy), else 'base'."""
+    env_size = os.environ.get("WHISPER_MODEL")
+    if env_size:
+        return env_size
+    small_cache = Path.home() / ".cache" / "whisper" / "small.pt"
+    try:
+        if small_cache.is_file() and small_cache.stat().st_size > 400_000_000:
+            return "small"
+    except OSError:
+        pass
+    return "base"
+
+
 def warm_up_pipeline_async() -> None:
     """Pre-load the AI classifier and local Whisper model in the background so the first voice click is snappy."""
     def _warm() -> None:
@@ -859,7 +1071,7 @@ def warm_up_pipeline_async() -> None:
         try:
             if importlib.util.find_spec("whisper") is not None:
                 from speech.stt_whisper import get_model as get_whisper_model
-                get_whisper_model()
+                get_whisper_model(_preferred_local_whisper_size())
         except Exception:
             pass
 
@@ -894,8 +1106,8 @@ def capture_frames_with_meter(
     stop_event: threading.Event | None = None,
     *,
     frame_ms: int = 30,
-    silence_ms: int = 540,
-    no_speech_timeout: float = 5.5,
+    silence_ms: int = 480,
+    no_speech_timeout: float = 4.8,
     max_seconds: float = 7.0,
     pre_roll_ms: int = 270,
     calibration_ms: int = 150,
@@ -1015,15 +1227,13 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
     """
     Fast offline Whisper transcription supporting English ('en'), Egyptian Arabic ('ar'),
     or automatic EN/AR detection ('auto') without modifying teammates' speech/ module.
-    Uses bounded DecodingOptions(sample_len=48, without_timestamps=True) so Arabic decoding
-    finishes in ~1.2–1.7s without endless hallucination loops.
+    Automatically uses locally cached 'small' when present for much higher Arabic/English accuracy.
     """
     import numpy as np
     from speech.stt_whisper import clean_text, get_model, transcribe_audio
 
     mode = str(language_mode or "auto").strip().lower()
-    if mode == "en":
-        return transcribe_audio(audio)
+    model_size = _preferred_local_whisper_size()
 
     arr = np.asarray(audio).reshape(-1)
     if arr.dtype == np.int16:
@@ -1036,9 +1246,11 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
     try:
         import whisper
 
-        model = get_model()
+        model = get_model(model_size)
         mel = whisper.log_mel_spectrogram(whisper.pad_or_trim(arr)).to(model.device)
-        if mode == "ar":
+        if mode == "en":
+            chosen_lang = "en"
+        elif mode == "ar":
             chosen_lang = "ar"
         else:
             _, probs = model.detect_language(mel)

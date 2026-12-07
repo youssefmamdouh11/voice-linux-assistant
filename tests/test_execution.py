@@ -782,3 +782,52 @@ def test_egyptian_arabic_dialect_commands_and_security() -> None:
     # 7. Arabic Voice Reply helper
     ar_reply = gui_app.build_voice_reply_summary({"text": "امسح كل حاجة", "status": "blocked_security"})
     assert "رفض" in ar_reply
+
+
+def test_whisper_typo_repair_and_freeform_semantic_understanding() -> None:
+    """Verify Whisper split-word typos (like 'اعمل ملف اسمه دي مو دو تكست') and free-form EN/Ar speech."""
+    from main import check_command, process_text_command
+
+    # Exact screenshot regression: Whisper split "demo dot text" into "دي مو دو تكست"!
+    demo_f = Path.home() / "demo.txt"
+    existed_before = demo_f.exists()
+    try:
+        r_fix = process_text_command("اعمل ملف اسمه دي مو دو تكست")
+        assert r_fix["status"] == "executed", r_fix
+        assert r_fix["intent"] == "create_file"
+        assert r_fix["entities"].get("file_name") == "demo.txt"
+        assert demo_f.is_file()
+    finally:
+        if not existed_before:
+            demo_f.unlink(missing_ok=True)
+
+    # Free-form Egyptian Arabic without memorized templates
+    for phrase, expected_intent in (
+        ("مش سامع حاجة خالص", "volume_up"),
+        ("الصوت عالي اوي", "volume_down"),
+        ("فاضل كام جيجا في الهارد", "disk_usage"),
+        ("عايز احسب شوية ارقام", "open_app"),
+        ("افتحلي حاجة اكتب فيها", "open_app"),
+        ("خدلي صورة للشاشة", "screenshot"),
+        ("افتح فيرفكس", "open_app"),   # fuzzy Whisper typo -> firefox
+        ("افتح يوتوب", "open_app"),    # fuzzy Whisper typo -> youtube
+    ):
+        p, v = check_command(phrase)
+        assert v == "ok" and p["intent"] == expected_intent, (phrase, p)
+
+    # Free-form English without memorized templates + Whisper English typos
+    for phrase, expected_intent in (
+        ("I can barely hear anything", "volume_up"),
+        ("It is way too loud in here", "volume_down"),
+        ("How much storage space is remaining", "disk_usage"),
+        ("Show me running processes", "open_app"),
+        ("Take a picture of my screen", "screenshot"),
+        ("open firefoks", "open_app"),
+        ("open yutube", "open_app"),
+    ):
+        p, v = check_command(phrase)
+        assert v == "ok" and p["intent"] == expected_intent, (phrase, p)
+
+    # Unrelated sentences still safely fail (no false positive!)
+    p_unk, v_unk = check_command("what is the weather today")
+    assert v_unk == "failed" and p_unk["intent"] == "unknown"

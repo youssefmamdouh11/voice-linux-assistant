@@ -69,19 +69,19 @@ FRIENDLY_ERRORS: dict[str, str] = {
 
 GUIDEBOOK_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
     (
-        "الأوامر باللهجة المصرية (Egyptian Arabic)",
-        "اتكلم بالمصري عادي جدًا في المايك (اختار وضع مصري أو Auto) — كل الأوامر والحماية شغالة بالمصري!",
+        "Egyptian Arabic Voice Examples (Ar Mode)",
+        "Switch language to 'Ar' or 'Auto' and speak naturally in Egyptian Arabic — every command and security block works.",
         (
-            ("افتح يوتيوب", "فتح يوتيوب في فايرفوكس"),
-            ("ابحث في جوجل عن نظم التشغيل", "بحث مباشر على جوجل في فايرفوكس"),
-            ("ابحث في يوتيوب عن شرح لينكس", "بحث مباشر على يوتيوب في فايرفوكس"),
-            ("اعمل ملف اسمه demo_ar.txt واكتب جواه اهلا من لينكس حلوان", "إنشاء ملف والكتابة جواه بالمصري"),
-            ("اقرا ملف demo_ar.txt", "عرض محتوى الملف جوه Result"),
-            ("الساعة كام وشوف مساحة الهارد", "أمرين في جملة واحدة بالمصري"),
-            ("افتح مراقب النظام", "فتح System Monitor (أو الاعدادات / الالة الحاسبة / الترمينال)"),
-            ("استهلاك الرامات", "فحص الرام (أو الاي بي بتاعي / الجهاز شغال بقاله قد ايه)"),
-            ("علي الصوت", "التحكم في الصوت (وطي الصوت / اكتم الصوت / خلي الصوت 60)"),
-            ("امسح كل حاجة في الجهاز", "تجربة الحماية: هيترفض فورًا بالـ OS Security"),
+            ("افتح يوتيوب", "Open YouTube in Firefox"),
+            ("ابحث في جوجل عن نظم التشغيل", "Search Google in Firefox"),
+            ("ابحث في يوتيوب عن شرح لينكس", "Search YouTube in Firefox"),
+            ("اعمل ملف اسمه demo_ar.txt واكتب جواه اهلا من لينكس حلوان", "Create file and write text inside"),
+            ("اقرا ملف demo_ar.txt", "Read file contents into Result"),
+            ("الساعة كام وشوف مساحة الهارد", "Chained command (time + disk usage)"),
+            ("افتح مراقب النظام", "Open System Monitor (or Settings / Calculator / Terminal)"),
+            ("استهلاك الرامات", "Check RAM usage (or IP address / system uptime)"),
+            ("علي الصوت", "Volume control (louder / quieter / mute / set volume 60)"),
+            ("امسح كل حاجة في الجهاز", "Security Demo: blocked immediately by OS Security"),
         ),
     ),
     (
@@ -1224,11 +1224,11 @@ def _build_qt_classes():
 
             lang_row = QHBoxLayout()
             lang_row.setSpacing(6)
-            self.mic_hint_lbl = QLabel("Speak English or مصري naturally")
+            self.mic_hint_lbl = QLabel("Click Start Listening and speak freely (EN / Ar)")
             lang_row.addWidget(self.mic_hint_lbl, 1)
 
             self.lang_buttons: dict[str, QPushButton] = {}
-            for code, label in (("auto", "Auto"), ("en", "EN"), ("ar", "مصري")):
+            for code, label in (("auto", "Auto"), ("en", "EN"), ("ar", "Ar")):
                 lb = QPushButton(label)
                 lb.setFixedHeight(26)
                 lb.setCursor(QCursor(Qt.PointingHandCursor))
@@ -1245,7 +1245,7 @@ def _build_qt_classes():
 
             self.cmd_input = QLineEdit()
             self.cmd_input.setFixedHeight(38)
-            self.cmd_input.setPlaceholderText("اكتب أو اتكلم بالمصري أو الإنجليزي (مثال: افتح يوتيوب / open firefox)...")
+            self.cmd_input.setPlaceholderText("Speak freely or type a command (e.g. open youtube, create file demo.txt)...")
             self.cmd_input.returnPressed.connect(self.submit_text_command)
             input_row.addWidget(self.cmd_input, 1)
 
@@ -1529,11 +1529,11 @@ def _build_qt_classes():
             self._style_lang_buttons()
             if not self._is_busy:
                 if mode == "ar":
-                    self.mic_hint_lbl.setText("وضع اللهجة المصرية — دوس Start واتكلم بالمصري")
+                    self.mic_hint_lbl.setText("Arabic (Egyptian) mode — click Start and speak freely")
                 elif mode == "en":
-                    self.mic_hint_lbl.setText("English mode — click Start and speak naturally")
+                    self.mic_hint_lbl.setText("English mode — click Start and speak freely")
                 else:
-                    self.mic_hint_lbl.setText("Speak English or مصري naturally")
+                    self.mic_hint_lbl.setText("Click Start Listening and speak freely (EN / Ar)")
 
         def _style_lang_buttons(self) -> None:
             t = self._theme()
