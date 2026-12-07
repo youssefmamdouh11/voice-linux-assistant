@@ -2,7 +2,13 @@
   "version": "0.1",
   "default": "deny",
   "allowed_base": "~",
-  "allowed_apps": ["firefox", "gedit", "gnome-terminal", "nautilus", "gnome-calculator", "vlc"],
+  "allowed_apps": [
+    "firefox", "gedit", "gnome-terminal", "nautilus", "gnome-calculator", "vlc",
+    "gnome-control-center", "gnome-system-monitor", "libreoffice",
+    "thunderbird", "rhythmbox", "shotwell", "evince", "totem",
+    "gnome-calendar", "gnome-disks", "baobab", "cheese", "eog",
+    "gnome-text-editor", "code"
+  ],
   "intents": {
     "open_app":      { "template": ["{app}"], "confirm": false },
     "list_files":    { "template": ["ls", "{path}"], "confirm": false },

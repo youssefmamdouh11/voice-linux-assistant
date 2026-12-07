@@ -16,14 +16,24 @@ ALLOWED_INTENT_ALIASES = {
     "disk", "disk_usage", "disk_space", "memory", "memory_usage", "cpu_ram_usage",
     "screenshot", "take_screenshot", "list_files", "current_dir", "get_current_dir",
     "open_folder", "close_folder", "create_folder", "create_file",
-    "open_file", "close_file", "copy_file", "move_file", "delete_file",
+    "open_file", "close_file", "read_file", "copy_file", "move_file", "delete_file",
     "volume_up", "volume_down", "adjust_volume", "lock_screen",
     "shutdown", "reboot", "system_control", "system_uptime", "get_ip"
 }
 
 ALLOWED_APP_NAMES = {
     "firefox", "gedit", "terminal", "gnome-terminal",
-    "nautilus", "calculator", "gnome-calculator", "vlc"
+    "nautilus", "files", "calculator", "gnome-calculator", "vlc",
+    "settings", "gnome-control-center",
+    "system-monitor", "gnome-system-monitor", "task-manager",
+    "libreoffice", "office", "writer", "libreoffice-writer",
+    "calc", "libreoffice-calc", "impress", "libreoffice-impress",
+    "thunderbird", "mail", "rhythmbox", "music",
+    "shotwell", "photos", "evince", "pdf", "totem", "videos",
+    "calendar", "gnome-calendar", "disks", "gnome-disks",
+    "disk-analyzer", "baobab", "cheese", "camera",
+    "eog", "image-viewer", "text-editor", "gnome-text-editor",
+    "code", "vscode",
 }
 
 

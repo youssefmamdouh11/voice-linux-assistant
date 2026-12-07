@@ -23,19 +23,70 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from typing import Any
+from urllib.parse import quote_plus, urlparse
 
 ALLOWED_APPS: dict[str, str] = {
+    # Core 6 team apps
     "firefox": "firefox",
     "gedit": "gedit",
     "terminal": "gnome-terminal",
     "gnome-terminal": "gnome-terminal",
     "nautilus": "nautilus",
+    "files": "nautilus",
     "calculator": "gnome-calculator",
     "gnome-calculator": "gnome-calculator",
     "vlc": "vlc",
+    # Expanded safe Ubuntu Desktop apps (verified installed on Ubuntu 22.04 LTS)
+    "settings": "gnome-control-center",
+    "gnome-control-center": "gnome-control-center",
+    "system-monitor": "gnome-system-monitor",
+    "gnome-system-monitor": "gnome-system-monitor",
+    "task-manager": "gnome-system-monitor",
+    "libreoffice": "libreoffice",
+    "office": "libreoffice",
+    "writer": "libreoffice",
+    "libreoffice-writer": "libreoffice",
+    "calc": "libreoffice",
+    "libreoffice-calc": "libreoffice",
+    "impress": "libreoffice",
+    "libreoffice-impress": "libreoffice",
+    "thunderbird": "thunderbird",
+    "mail": "thunderbird",
+    "rhythmbox": "rhythmbox",
+    "music": "rhythmbox",
+    "shotwell": "shotwell",
+    "photos": "shotwell",
+    "evince": "evince",
+    "pdf": "evince",
+    "totem": "totem",
+    "videos": "totem",
+    "calendar": "gnome-calendar",
+    "gnome-calendar": "gnome-calendar",
+    "disks": "gnome-disks",
+    "gnome-disks": "gnome-disks",
+    "disk-analyzer": "baobab",
+    "baobab": "baobab",
+    "cheese": "cheese",
+    "camera": "cheese",
+    "eog": "eog",
+    "image-viewer": "eog",
+    "text-editor": "gnome-text-editor",
+    "gnome-text-editor": "gnome-text-editor",
+    "code": "code",
+    "vscode": "code",
+}
+
+APP_EXTRA_ARGS: dict[str, list[str]] = {
+    "writer": ["--writer"],
+    "libreoffice-writer": ["--writer"],
+    "calc": ["--calc"],
+    "libreoffice-calc": ["--calc"],
+    "impress": ["--impress"],
+    "libreoffice-impress": ["--impress"],
 }
 
 INTENT_ALIASES: dict[str, str] = {
@@ -189,6 +240,42 @@ def _result(
 def _contains_shell_operator(value: str) -> bool:
     """Check if a string contains any forbidden shell operator or control character."""
     return any(op in value for op in SHELL_OPERATORS)
+
+
+def _sanitize_browser_target(
+    raw_url: Any = None, query: Any = None, site: Any = None
+) -> tuple[str | None, str | None]:
+    """Validate an HTTPS/HTTP URL or construct a safe search URL for Firefox (shell=False)."""
+    if isinstance(query, str) and query.strip():
+        q = " ".join(query.strip().split())
+        if _contains_shell_operator(q):
+            return None, "Security Alert: Forbidden characters in search query."
+        encoded = quote_plus(q)
+        site_key = str(site or "google").strip().lower()
+        if site_key == "youtube":
+            return f"https://www.youtube.com/results?search_query={encoded}", None
+        if site_key == "wikipedia":
+            return f"https://en.wikipedia.org/wiki/Special:Search?search={encoded}", None
+        if site_key == "github":
+            return f"https://github.com/search?q={encoded}", None
+        return f"https://www.google.com/search?q={encoded}", None
+
+    if isinstance(raw_url, str) and raw_url.strip():
+        u = raw_url.strip()
+        if _contains_shell_operator(u) or any(ch.isspace() for ch in u):
+            return None, "Security Alert: Invalid or unsafe URL."
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", u) and not u.lower().startswith(("http://", "https://")):
+            return None, "Security Alert: Only http/https URLs are allowed in Firefox."
+        if "://" not in u:
+            u = f"https://{u}"
+        parsed = urlparse(u)
+        if parsed.scheme not in ("https", "http"):
+            return None, "Security Alert: Only http/https URLs are allowed in Firefox."
+        if not parsed.netloc or "." not in parsed.netloc:
+            return None, f"Invalid website address: {raw_url!r}"
+        return u, None
+
+    return None, None
 
 
 def _resolve_safe_home_path(raw_path: Any, default_to_home: bool = False) -> tuple[str | None, str | None]:
@@ -457,10 +544,28 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
             if wsl_fallback is not None:
                 launch_target = wsl_fallback
                 via_wsl = True
-        ok, err = _launch_detached([launch_target])
+
+        launch_argv = [launch_target, *APP_EXTRA_ARGS.get(app_name, [])]
+        browser_url: str | None = None
+        if executable == "firefox" and (entities.get("url") or entities.get("query")):
+            browser_url, url_err = _sanitize_browser_target(
+                raw_url=entities.get("url"),
+                query=entities.get("query"),
+                site=entities.get("site"),
+            )
+            if url_err:
+                st = "blocked_security" if "Security Alert" in url_err else "failed"
+                return _result(command, st, url_err)
+            if browser_url:
+                launch_argv.append(browser_url)
+
+        ok, err = _launch_detached(launch_argv)
         if not ok:
             return _result(command, "failed", err)
-        note = f"Opened {app_name} (WSL host app)" if via_wsl else f"Opened {app_name}"
+        if browser_url:
+            note = f"Opened {app_name} -> {browser_url}"
+        else:
+            note = f"Opened {app_name} (WSL host app)" if via_wsl else f"Opened {app_name}"
         return _result(command, "executed", None, {"output": note}, needs_confirmation=False)
 
     if canonical_intent == "close_app":
@@ -554,6 +659,38 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
     elif canonical_intent == "current_dir":
         argv = ["pwd"]
 
+    elif canonical_intent == "system_uptime":
+        argv = ["uptime", "-p"]
+
+    elif canonical_intent == "get_ip":
+        argv = ["hostname", "-I"]
+        fallback_output = "No active network IP found."
+
+    elif canonical_intent == "read_file":
+        raw_target = entities.get("path") or entities.get("file_name") or entities.get("target")
+        safe_path, err = _resolve_safe_home_path(raw_target, default_to_home=False)
+        if safe_path is None:
+            status_code = "blocked_security" if (err and "Security Alert" in err) else "failed"
+            return _result(command, status_code, err)
+        target_p = Path(safe_path)
+        if not target_p.exists():
+            return _result(command, "failed", f"File not found: {safe_path}")
+        if target_p.is_dir():
+            return _result(command, "failed", f"Target is a folder, not a file: {safe_path}")
+        try:
+            raw_bytes = target_p.read_bytes()[:8192]
+            text_out = raw_bytes.decode("utf-8", errors="replace").strip()
+        except OSError as exc:
+            return _result(command, "failed", str(exc))
+        preview = text_out or "(empty file)"
+        return _result(
+            command,
+            "executed",
+            None,
+            {"output": f"File: {safe_path}\n\n{preview}"},
+            needs_confirmation=False,
+        )
+
     elif canonical_intent == "list_files":
         raw_target = entities.get("path") or entities.get("folder_name") or entities.get("target")
         safe_path, err = _resolve_safe_home_path(raw_target, default_to_home=True)
@@ -588,6 +725,23 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
             return _result(command, "failed", f"Cannot create file; a folder already exists at: {safe_path}")
         if not target_p.parent.exists():
             return _result(command, "failed", f"Parent folder does not exist: {target_p.parent}")
+        content = entities.get("content")
+        if isinstance(content, str) and content.strip():
+            append_mode = bool(entities.get("append"))
+            mode = "a" if append_mode else "w"
+            try:
+                with open(target_p, mode, encoding="utf-8") as fh:
+                    fh.write(content.strip() + "\n")
+            except OSError as exc:
+                return _result(command, "failed", str(exc))
+            verb = "Appended to" if append_mode else "Created & wrote to"
+            return _result(
+                command,
+                "executed",
+                None,
+                {"output": f"{verb}: {safe_path}\nContent:\n{content.strip()}"},
+                needs_confirmation=False,
+            )
         argv = ["touch", safe_path]
         fallback_output = f"Created file: {safe_path}"
 

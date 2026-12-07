@@ -345,9 +345,9 @@ def test_adjust_volume_commands_and_validation() -> None:
 
 
 def test_open_app_uses_nonblocking_popen_and_close_app_never_self_kills() -> None:
-    assert set(ALLOWED_APPS.values()) == {
-        "firefox", "gedit", "gnome-terminal", "nautilus", "gnome-calculator", "vlc"
-    }
+    core_apps = {"firefox", "gedit", "gnome-terminal", "nautilus", "gnome-calculator", "vlc"}
+    assert core_apps <= set(ALLOWED_APPS.values())
+    assert "chrome" not in ALLOWED_APPS and "bash" not in ALLOWED_APPS
 
     with mock.patch("execution.executor.shutil.which", return_value="/usr/bin/firefox"), \
          mock.patch("execution.executor.subprocess.Popen") as mock_popen:
@@ -574,3 +574,110 @@ def test_live_voice_meter_scaling_and_capture_callback() -> None:
     stop_ev.set()
     empty = capture_frames_with_meter([quiet() for _ in range(50)], stop_event=stop_ev)
     assert empty.size == 0
+
+
+def test_create_file_write_append_and_read_file() -> None:
+    """Verify creating a file with content, appending, reading, and blocking traversal."""
+    from main import process_text_command
+
+    demo_file = Path.home() / "zz_voice_write_demo.txt"
+    demo_file.unlink(missing_ok=True)
+    try:
+        r_create = process_text_command("create file zz_voice_write_demo dot text and write hello from linux helwan")
+        assert r_create["status"] == "executed", r_create
+        assert demo_file.is_file()
+        assert "hello from linux helwan" in demo_file.read_text(encoding="utf-8")
+
+        r_append = process_text_command("append second voice line to zz_voice_write_demo.txt")
+        assert r_append["status"] == "executed", r_append
+        content_disk = demo_file.read_text(encoding="utf-8")
+        assert "hello from linux helwan" in content_disk and "second voice line" in content_disk
+
+        r_read = process_text_command("read zz_voice_write_demo.txt")
+        assert r_read["status"] == "executed", r_read
+        assert "hello from linux helwan" in r_read["entities"].get("output", "")
+        assert "second voice line" in r_read["entities"].get("output", "")
+
+        # Traversal write must stay blocked by security
+        r_bad = process_text_command("write hacked into ../../etc/passwd")
+        assert r_bad["status"] == "blocked_security", r_bad
+    finally:
+        demo_file.unlink(missing_ok=True)
+
+
+def test_firefox_voice_urls_search_and_expanded_ubuntu_apps() -> None:
+    """Verify Firefox direct website/search launching and expanded safe Ubuntu desktop apps."""
+    from main import check_command, process_text_command
+
+    with mock.patch("execution.executor.shutil.which", side_effect=lambda b: f"/usr/bin/{b}"), \
+         mock.patch("execution.executor.subprocess.Popen") as mock_popen:
+        r_yt = process_text_command("open youtube")
+        assert r_yt["status"] == "executed", r_yt
+        assert mock_popen.call_args[0][0] == ["firefox", "https://www.youtube.com"]
+        assert mock_popen.call_args.kwargs["shell"] is False
+
+        r_g = process_text_command("search google for operating systems")
+        assert r_g["status"] == "executed", r_g
+        assert mock_popen.call_args[0][0] == ["firefox", "https://www.google.com/search?q=operating+systems"]
+
+        r_yts = process_text_command("search youtube for linux tutorial")
+        assert r_yts["status"] == "executed", r_yts
+        assert mock_popen.call_args[0][0] == ["firefox", "https://www.youtube.com/results?search_query=linux+tutorial"]
+
+        # Expanded safe Ubuntu apps
+        for phrase, expected_bin in (
+            ("open settings", ["gnome-control-center"]),
+            ("open system monitor", ["gnome-system-monitor"]),
+            ("open writer", ["libreoffice", "--writer"]),
+            ("open calendar", ["gnome-calendar"]),
+            ("open disks", ["gnome-disks"]),
+        ):
+            r_app = process_text_command(phrase)
+            assert r_app["status"] == "executed", (phrase, r_app)
+            assert mock_popen.call_args[0][0] == expected_bin
+
+    # Unsafe URL schemes blocked in executor
+    bad_url = execute({"text": "bad", "intent": "open_app", "entities": {"app_name": "firefox", "url": "file:///etc/passwd"}})
+    assert bad_url["status"] == "blocked_security"
+    bad_js = execute({"text": "bad", "intent": "open_app", "entities": {"app_name": "firefox", "url": "javascript:alert(1)"}})
+    assert bad_js["status"] == "blocked_security"
+
+    # Blocked apps still blocked
+    for denied in ("open chrome", "open spotify", "close bash"):
+        p, v = check_command(denied)
+        assert v != "ok", (denied, p)
+
+
+def test_os_diagnostics_safe_chaining_and_gui_extras() -> None:
+    """Verify get_ip, system_uptime, fail-closed chaining, pipeline timings, and Guidebook/TTS helpers."""
+    from main import process_text_command
+
+    r_up = process_text_command("check system uptime")
+    assert r_up["status"] == "executed", r_up
+    assert r_up["intent"] == "system_uptime"
+    assert isinstance(r_up.get("pipeline"), dict)
+    assert r_up["pipeline"]["security_state"] == "approved"
+    assert r_up["pipeline"]["exec_state"] == "executed"
+
+    r_ip = process_text_command("what is my ip address")
+    assert r_ip["status"] == "executed", r_ip
+    assert r_ip["intent"] == "get_ip"
+
+    # Safe chained command executes both steps cleanly
+    r_chain = process_text_command("what time is it and check system uptime")
+    assert r_chain["status"] == "executed", r_chain
+    assert "show_time" in r_chain["intent"] and "system_uptime" in r_chain["intent"]
+    assert "[1]" in r_chain["entities"]["output"] and "[2]" in r_chain["entities"]["output"]
+
+    # Unsafe chained command is blocked BEFORE any step executes
+    r_bad_chain = process_text_command("open firefox and delete everything in my home folder")
+    assert r_bad_chain["status"] == "blocked_security", r_bad_chain
+    assert r_bad_chain["pipeline"]["security_state"] == "blocked"
+    assert r_bad_chain["pipeline"]["exec_state"] == "skipped"
+
+    # Guidebook & Voice Reply helpers
+    assert len(gui_app.GUIDEBOOK_SECTIONS) >= 5
+    assert "blocked" in gui_app.build_voice_reply_summary({"status": "blocked_security"}).lower()
+    assert "firefox" in gui_app.build_voice_reply_summary(
+        {"status": "executed", "intent": "open_app", "entities": {"app_name": "firefox"}}
+    ).lower()

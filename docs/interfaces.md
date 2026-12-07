@@ -18,10 +18,10 @@ Function: `execute(command)`
 
 - **Input:** the shared command object above.
 - **Output:** the same shared fields, with `status` and `error_message` updated to describe the execution result (and `entities["output"]` populated when a system command returns stdout text).
-- **Week 2 & Week 3 Supported Intents (18+ Intents):**
-  - **App Control:** `open_app`, `close_app`
-  - **System Info & Status:** `time` / `show_time`, `disk` / `disk_usage`, `memory` / `memory_usage`, `screenshot` / `take_screenshot`, `current_dir`
-  - **File System Management:** `list_files`, `open_folder` / `open_file`, `close_folder`, `close_file`, `create_folder`, `create_file`, `copy_file`, `move_file`, `delete_file`
+- **Week 2–8 Supported Intents (20+ Intents):**
+  - **App Control & Web Browsing:** `open_app`, `close_app` (20+ safe Ubuntu desktop apps including `firefox`, `gedit`, `terminal`, `nautilus`, `calculator`, `vlc`, `settings`, `system-monitor`, `libreoffice`/`writer`/`calc`/`impress`, `thunderbird`, `rhythmbox`, `shotwell`, `calendar`, `disks`, `evince`, `cheese`; plus safe `https://` website & search launching in `firefox` via `shell=False`)
+  - **System Info & Diagnostics:** `time` / `show_time`, `disk` / `disk_usage`, `memory` / `memory_usage`, `get_ip`, `system_uptime`, `screenshot` / `take_screenshot`, `current_dir`
+  - **File System Management (strictly sandboxed in `~`):** `list_files`, `open_folder` / `open_file`, `read_file`, `close_folder`, `close_file`, `create_folder`, `create_file` (with optional `content` write / `append`), `copy_file`, `move_file`, `delete_file`
   - **Volume & Power Management:** `volume_up`, `volume_down`, `adjust_volume`, `lock_screen`, `shutdown`, `reboot`
 - **Dynamic Integration with `os_security/command_map.py`:**
   - Integrates dynamically with `os_security/command_map.py` when populated to resolve OS argument lists (`argv`).
@@ -33,7 +33,7 @@ Function: `execute(command)`
 
 ## 2.1 GUI Interface (`gui/app.py`)
 
-- `VoiceAssistantWindow` (built with `PyQt5`, approved by the project spec `"Tkinter or PyQt5"`): Clean, intuitive Dark/Light single-column interface matching the team-agreed wireframe (`docs/gui_wireframe.drawio.png`): `Voice Linux Assistant` header with live status & `Light / Dark` mode toggle, `Start Listening` / `Stop Listening` control with a real-time 21-bar microphone loudness visualizer (`VoiceLevelWidget` driven by `main.listen_once_with_meter`), slim typed-command bar, `TEXT` card, `INTENT` card (entity pills & confidence bar), scrollable `RESULT` card, plus `History` dialog, `Demo` cycler, `Safe Power` switch, and modal `Confirmation` dialog.
+- `VoiceAssistantWindow` (built with `PyQt5`, approved by the project spec `"Tkinter or PyQt5"`): Clean, intuitive Dark/Light single-column interface matching the team-agreed wireframe (`docs/gui_wireframe.drawio.png`): `Voice Linux Assistant` header with live status, `? Guide` button (searchable **Commands Guide** with one-click `Try` buttons + live **Security Audit Log** tab reading `security.log`), `Light / Dark` mode toggle, `Start Listening` / `Stop Listening` control with real-time 21-bar microphone loudness visualizer (`VoiceLevelWidget`), compact 4-stage `Voice → AI → Security → OS Exec` latency strip, `TEXT` / `INTENT` / `RESULT` cards, `History` dialog, `Demo` cycler, offline `Voice Reply` TTS switch, `Safe Power` switch, and modal `Confirmation` dialog.
 - `launch(start_handler=None, text_handler=None, voice_available=None, demo_first=False)`: Entry point used by `main.py` (`python main.py` or `python main.py --demo`). Auto-selects `QT_QPA_PLATFORM=wayland` under WSLg and never instantiates `QApplication` on module import so headless `pytest` stays clean.
 
 ## 3. Security & Validation Module Interface (`os_security/validator.py`)

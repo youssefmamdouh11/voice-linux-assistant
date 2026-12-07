@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from typing import Callable, Iterable
 
 from ai.parser import parse_voice_command
@@ -28,10 +29,11 @@ from os_security.validator import CommandValidator
 
 _validator = CommandValidator()
 
-# Natural conversational phrasing -> canonical command text (only consulted AFTER
-# security text validation passes AND only when the primary classifier returns unknown).
+# ------------------------------------------------------------------ Natural Speech Engine
+# Runs strictly AFTER security text validation passes. Never bypasses validator.validate().
+
 _FILLER_PREFIX_RE = re.compile(
-    r"^(?:(?:hey|hi|hello|yo|ok|okay|assistant|linux|buddy|bro|please)\s+)*"
+    r"^(?:(?:hey|hi|hello|yo|ok|okay|assistant|linux|buddy|bro|please|um|uh)\s+)*"
     r"(?:(?:can you|could you|would you|will you|do you mind|please|"
     r"i want to|i wanna|i need to|i would like to|id like to|"
     r"let me|help me|give me|go ahead and|just|try to)\s+)+",
@@ -42,38 +44,284 @@ _FILLER_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+_BLOCKED_APP_GUARD_RE = re.compile(r"\b(?:chrome|google\s+chrome|spotify|bash)\b", re.IGNORECASE)
+
+_SPOKEN_WORD_NUMBERS: dict[str, str] = {
+    "zero": "0", "ten": "10", "fifteen": "15", "twenty": "20", "twenty five": "25",
+    "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60",
+    "seventy": "70", "seventy five": "75", "eighty": "80", "ninety": "90", "hundred": "100",
+}
+
+_WHISPER_FIXUPS: tuple[tuple[str, str], ...] = (
+    (r"\bfire\s+fox\b", "firefox"),
+    (r"\bg\s+edit\b", "gedit"),
+    (r"\bv\s*l\s*c\b", "vlc"),
+    (r"\blibre\s+office\b", "libreoffice"),
+    (r"\bthunder\s+bird\b", "thunderbird"),
+    (r"\brhythm\s+box\b", "rhythmbox"),
+    (r"\bshot\s+well\b", "shotwell"),
+    (r"\bvs\s+code\b", "vscode"),
+    (r"\bvisual\s+studio\s+code\b", "vscode"),
+    (r"\byou\s+tube\b", "youtube"),
+    (r"\bgit\s+hub\b", "github"),
+    (r"\bchat\s+g\s*p\s*t\b", "chatgpt"),
+    (r"\bstack\s+overflow\b", "stackoverflow"),
+    (r"\bwhats\s+app\b", "whatsapp"),
+)
+
+_KNOWN_WEBSITES: dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "github": "https://github.com",
+    "chatgpt": "https://chatgpt.com",
+    "wikipedia": "https://www.wikipedia.org",
+    "gmail": "https://mail.google.com",
+    "facebook": "https://www.facebook.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "linkedin": "https://www.linkedin.com",
+    "stackoverflow": "https://stackoverflow.com",
+    "reddit": "https://www.reddit.com",
+    "helwan": "https://www.helwan.edu.eg",
+}
+
+_EXPANDED_APP_SYNONYMS: tuple[tuple[str, str], ...] = (
+    (r"\b(?:system\s*settings|control\s*panel|wifi\s*settings|ubuntu\s*settings|settings)\b", "settings"),
+    (r"\b(?:system\s*monitor|task\s*manager|process\s*monitor|cpu\s*monitor|activity\s*monitor)\b", "system-monitor"),
+    (r"\b(?:libreoffice\s*writer|word\s*processor|document\s*editor|writer)\b", "writer"),
+    (r"\b(?:libreoffice\s*calc|spreadsheet|spreadsheets|excel)\b", "calc"),
+    (r"\b(?:libreoffice\s*impress|powerpoint|presentations?|slides)\b", "impress"),
+    (r"\b(?:libreoffice|office\s*suite|office)\b", "libreoffice"),
+    (r"\b(?:thunderbird|email\s*(?:app|client)?|mail\s*(?:app|client)?)\b", "thunderbird"),
+    (r"\b(?:rhythmbox|music\s*(?:player|app)|play\s*music)\b", "rhythmbox"),
+    (r"\b(?:shotwell|photo\s*gallery|photos\s*app|photos)\b", "shotwell"),
+    (r"\b(?:evince|pdf\s*(?:viewer|reader))\b", "evince"),
+    (r"\b(?:totem|videos\s*app)\b", "totem"),
+    (r"\b(?:gnome\s*calendar|calendar)\b", "calendar"),
+    (r"\b(?:disk\s*analyzer|storage\s*analyzer|baobab)\b", "disk-analyzer"),
+    (r"\b(?:disk\s*utility|gnome\s*disks|disks)\b", "disks"),
+    (r"\b(?:cheese|webcam|camera)\b", "cheese"),
+    (r"\b(?:image\s*viewer|eog)\b", "eog"),
+    (r"\b(?:gnome\s*text\s*editor|text\s*editor)\b", "text-editor"),
+    (r"\b(?:vscode|vs\s*code|code\s*editor)\b", "vscode"),
+)
+
 # Order matters: more specific close/action intents first, then natural app/system phrases.
 _CONVERSATIONAL_RULES: tuple[tuple[str, str], ...] = (
-    # Close whitelisted apps naturally
+    # Close whitelisted core apps naturally
     (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:firefox|browser|web|internet)\b", "close firefox"),
     (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:vlc|video|movie|media\s*player)\b", "close vlc"),
-    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:calc|calculator|math)\b", "close calculator"),
-    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:gedit|editor|notepad|notes)\b", "close gedit"),
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:calculator|math)\b", "close calculator"),
+    (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:gedit|notepad|notes)\b", "close gedit"),
     (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:terminal|console|shell|command\s*line|cmd)\b", "close terminal"),
     (r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b.*\b(?:nautilus|file\s*manager|file\s*explorer|files\s*app)\b", "close nautilus"),
-    # Open whitelisted apps using natural everyday speech (never matches chrome!)
-    (r"\b(?:browse\s+(?:the\s+)?(?:web|internet|net)|surf\s+the\s+web|go\s+online|open\s+(?:google|youtube|the\s+web|the\s+internet|a\s+website)|search\s+(?:online|the\s+web)|need\s+(?:a\s+)?browser|launch\s+(?:the\s+)?browser|bring\s+up\s+(?:the\s+)?(?:firefox|browser))\b", "open firefox"),
+    # Open core whitelisted apps using natural everyday speech (never matches chrome!)
+    (r"\b(?:browse\s+(?:the\s+)?(?:web|internet|net)|surf\s+the\s+web|go\s+online|open\s+(?:the\s+web|the\s+internet|a\s+website)|need\s+(?:a\s+)?browser|launch\s+(?:the\s+)?browser|bring\s+up\s+(?:the\s+)?(?:firefox|browser))\b", "open firefox"),
     (r"\b(?:do\s+some\s+math|calculate\s+something|need\s+to\s+calculate|math\s+tool|bring\s+up\s+(?:the\s+)?calc|open\s+math)\b", "open calculator"),
-    (r"\b(?:write\s+(?:some\s+)?notes?|take\s+(?:some\s+)?notes?|jot\s+something\s+down|want\s+to\s+write|something\s+to\s+write|need\s+(?:a\s+)?(?:notepad|text\s*editor|editor))\b", "open gedit"),
+    (r"\b(?:write\s+(?:some\s+)?notes?|take\s+(?:some\s+)?notes?|jot\s+something\s+down|want\s+to\s+write|something\s+to\s+write|need\s+(?:a\s+)?(?:notepad|editor))\b", "open gedit"),
     (r"\b(?:command\s*prompt|open\s+(?:a\s+)?shell|need\s+(?:a\s+)?(?:shell|terminal|console|cli)|give\s+me\s+(?:a\s+)?(?:shell|terminal)|bring\s+up\s+(?:the\s+)?terminal)\b", "open terminal"),
-    (r"\b(?:show\s+(?:me\s+)?my\s+folders|browse\s+my\s+files|explore\s+(?:my\s+)?files|open\s+my\s+files|open\s+file\s+explorer)\b", "open nautilus"),
+    (r"\b(?:show\s+(?:me\s+)?my\s+folders|browse\s+my\s+files|explore\s+(?:my\s+)?files|open\s+my\s+files|open\s+file\s+explorer|open\s+files)\b", "open nautilus"),
     (r"\b(?:watch\s+(?:a\s+)?(?:movie|video)|play\s+(?:a\s+)?(?:movie|video)|need\s+(?:a\s+)?(?:video|media)\s+player|open\s+media)\b", "open vlc"),
     # System information naturally
-    (r"\b(?:how\s+full\s+is\s+(?:my\s+)?(?:disk|drive|hard\s*drive|storage)|check\s+(?:my\s+)?(?:hard\s*drive|storage)|storage\s+(?:left|status|space)|disk\s+full)\b", "check disk space"),
+    (r"\b(?:how\s+full\s+is\s+(?:my\s+)?(?:disk|drive|hard\s*drive|storage)|how\s+much\s+(?:disk|storage|space)|check\s+(?:my\s+)?(?:hard\s*drive|storage)|storage\s+(?:left|status|space)|disk\s+full)\b", "check disk space"),
     (r"\b(?:how\s+much\s+(?:ram|memory)|is\s+(?:my\s+)?(?:ram|memory)\s+full|check\s+(?:my\s+)?ram|ram\s+(?:status|usage)|memory\s+status)\b", "check memory usage"),
-    (r"\b(?:what(?:'s|\s+is)\s+the\s+clock|current\s+hour|tell\s+me\s+the\s+date|what\s+date\s+is\s+it|check\s+the\s+time)\b", "what time is it"),
+    (r"\b(?:what(?:'s|\s+is)\s+the\s+clock|current\s+hour|tell\s+me\s+the\s+date|what\s+date\s+is\s+it|check\s+the\s+time|what\s+day\s+is\s+it)\b", "what time is it"),
     (r"\b(?:which\s+(?:folder|directory)\s+am\s+i\s+in|what(?:'s|\s+is)\s+my\s+(?:current\s+)?(?:path|directory|location)|working\s+directory)\b", "where am i"),
     (r"\b(?:capture\s+(?:my\s+|the\s+)?screen|snap\s+(?:my\s+|the\s+)?screen|print\s+screen|save\s+screen)\b", "take a screenshot"),
     # Volume naturally
-    (r"\b(?:louder|turn\s+it\s+up|raise\s+(?:the\s+)?(?:sound|audio|volume)|boost\s+(?:the\s+)?(?:sound|volume)|crank\s+it\s+up)\b", "volume up"),
-    (r"\b(?:quieter|softer|turn\s+it\s+down|lower\s+(?:the\s+)?(?:sound|audio|volume)|reduce\s+(?:the\s+)?(?:sound|volume))\b", "volume down"),
-    (r"\b(?:silence\s+(?:the\s+)?(?:sound|audio|computer|pc)|turn\s+off\s+(?:the\s+)?(?:sound|audio)|no\s+sound|shut\s+up\s+audio)\b", "mute the volume"),
-    (r"\b(?:bring\s+(?:the\s+)?sound\s+back|turn\s+(?:the\s+)?sound\s+back\s+on|enable\s+(?:the\s+)?(?:sound|audio)|restore\s+(?:the\s+)?(?:sound|volume))\b", "unmute the volume"),
+    (r"\b(?:louder|turn\s+it\s+up|raise\s+(?:the\s+)?(?:sound|audio|volume)|boost\s+(?:the\s+)?(?:sound|volume)|crank\s+it\s+up|make\s+it\s+louder)\b", "volume up"),
+    (r"\b(?:quieter|softer|too\s+loud|turn\s+it\s+down|lower\s+(?:the\s+)?(?:sound|audio|volume)|reduce\s+(?:the\s+)?(?:sound|volume)|make\s+it\s+quieter)\b", "volume down"),
+    (r"\b(?:silence\s+(?:the\s+)?(?:sound|audio|computer|pc)|turn\s+off\s+(?:the\s+)?(?:sound|audio)|no\s+sound|shut\s+up\s+audio|mute\s+everything)\b", "mute the volume"),
+    (r"\b(?:bring\s+(?:the\s+)?sound\s+back|turn\s+(?:the\s+)?sound\s+back\s+on|enable\s+(?:the\s+)?(?:sound|audio)|restore\s+(?:the\s+)?(?:sound|volume)|unmute\s+everything)\b", "unmute the volume"),
     # Power & Session naturally (still triggers high-risk confirmation!)
-    (r"\b(?:turn\s+off\s+(?:the\s+|my\s+)?(?:laptop|computer|pc|machine)|power\s+down(?:\s+my\s+(?:laptop|pc))?)\b", "shut down the computer"),
-    (r"\b(?:reboot\s+(?:my\s+|the\s+)?(?:laptop|pc|computer|machine)|restart\s+(?:my\s+|the\s+)?(?:laptop|pc|machine))\b", "restart the computer"),
+    (r"\b(?:turn\s+off\s+(?:the\s+|my\s+)?(?:laptop|computer|pc|machine)|power\s+down(?:\s+my\s+(?:laptop|pc))?|power\s+off(?:\s+my\s+(?:laptop|pc|computer))?)\b", "shut down the computer"),
+    (r"\b(?:reboot\s+(?:my\s+|the\s+)?(?:laptop|pc|computer|machine)|restart\s+(?:my\s+|the\s+)?(?:laptop|pc|machine|computer))\b", "restart the computer"),
     (r"\b(?:secure\s+(?:my\s+|the\s+)?screen|lock\s+(?:my\s+|the\s+)?(?:laptop|pc|computer))\b", "lock the screen"),
 )
+
+
+def normalize_spoken_text(raw_text: str) -> str:
+    """Fix common offline Whisper spacing & spoken-extension artifacts ('notes dot txt' -> 'notes.txt')."""
+    text = " ".join((raw_text or "").strip().split())
+    if not text:
+        return ""
+    for pat, repl in _WHISPER_FIXUPS:
+        text = re.sub(pat, repl, text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"\b([a-zA-Z0-9_-]+)\s+dot\s+(txt|text|md|py|log|csv|json|html)\b",
+        lambda m: f"{m.group(1)}.{'txt' if m.group(2).lower() == 'text' else m.group(2).lower()}",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\b([a-zA-Z0-9-]+)\s+dot\s+(com|org|net|edu|io|gov|eg)\b",
+        lambda m: f"{m.group(1).lower()}.{m.group(2).lower()}",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if re.search(r"\b(?:volume|sound|audio|percent)\b", text, re.IGNORECASE):
+        for word, digits in _SPOKEN_WORD_NUMBERS.items():
+            text = re.sub(rf"\b{re.escape(word)}\b", digits, text, flags=re.IGNORECASE)
+    return text
+
+
+def _ensure_filename(raw_name: str) -> str:
+    clean = raw_name.strip().strip("\"'.,!?")
+    clean = re.sub(r"\s+", "_", clean)
+    if clean and "." not in Path(clean).name:
+        clean = f"{clean}.txt"
+    return clean
+
+
+def _make_parsed(
+    raw_text: str,
+    intent: str,
+    entities: dict,
+    confidence: float = 0.95,
+    needs_confirmation: bool = False,
+) -> dict:
+    return {
+        "text": raw_text,
+        "intent": intent,
+        "confidence": confidence,
+        "entities": entities,
+        "status": "pending",
+        "error_message": None,
+        "needs_confirmation": needs_confirmation,
+    }
+
+
+def resolve_structured_command(raw_text: str) -> dict | None:
+    """
+    Resolve rich conversational commands (create+write file, read file, Firefox URL/search,
+    expanded Ubuntu apps, IP/uptime, numeric volume) into a structured command dict.
+    Still passes through CommandValidator.validate() afterwards!
+    """
+    clean = normalize_spoken_text(raw_text)
+    if not clean:
+        return None
+    low = clean.lower()
+
+    if _BLOCKED_APP_GUARD_RE.search(low):
+        return None
+
+    # 1. Create file AND write content inside it
+    m = re.search(
+        r"\b(?:create|make|new)\s+(?:a\s+)?(?:text\s+)?(?:file|note)\s+"
+        r"(?:(?:named|called)\s+)?([^\s,]+)\s+"
+        r"(?:and\s+)?(?:write|put|add|say|saying|with\s+(?:content|text)|containing)\s+(.+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m:
+        fname = _ensure_filename(m.group(1))
+        content = m.group(2).strip().strip("\"'")
+        if fname and content:
+            return _make_parsed(raw_text, "create_file", {"file_name": fname, "content": content}, 0.96)
+
+    # e.g. "write hello world in notes.txt" / "append new line to demo.txt"
+    m = re.search(
+        r"\b(write|put|save|add|append)\s+(.+?)\s+(?:in|into|inside|to)\s+"
+        r"(?:(?:a\s+|the\s+)?file\s+(?:(?:named|called)\s+)?)?([a-zA-Z0-9_./~-]+\.[a-zA-Z0-9]+|[a-zA-Z0-9_-]+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m:
+        verb = m.group(1).lower()
+        content = m.group(2).strip().strip("\"'")
+        raw_target = m.group(3).strip()
+        if raw_target.lower() not in ("firefox", "browser", "google", "youtube", "terminal", "gedit"):
+            fname = _ensure_filename(raw_target)
+            ents: dict = {"file_name": fname, "content": content}
+            if verb in ("add", "append"):
+                ents["append"] = True
+            return _make_parsed(raw_text, "create_file", ents, 0.95)
+
+    # 2. Read / preview a text file inside home
+    m = re.search(
+        r"\b(?:read|display|show(?:\s+me)?\s+(?:what(?:'s|\s+is)\s+)?(?:inside|in|content(?:s)?\s+of)|"
+        r"what(?:'s|\s+is)\s+(?:inside|in))\s+(?:the\s+)?(?:file\s+)?([a-zA-Z0-9_./~-]+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m:
+        target = m.group(1).strip().strip("\"'.,!?")
+        if target.lower() not in ("home", "documents", "downloads", "desktop", "pictures", "music", "videos", "folder"):
+            return _make_parsed(raw_text, "read_file", {"file_name": target}, 0.94)
+
+    # 3. Firefox voice search: "search youtube for linux" / "search google for OS" / "open firefox and search for ..."
+    m = re.search(
+        r"(?:\b(?:open|launch|in|on)\s+firefox\s+(?:and\s+)?)?"
+        r"\b(?:search|look\s+up|find|google)\s+"
+        r"(?:(?:(?:on|in)\s+)?(youtube|google|wikipedia|github)\s+)?(?:for\s+)?(.+?)"
+        r"(?:\s+(?:on|in)\s+(youtube|google|wikipedia|github|firefox))?$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m and not re.search(r"\b(?:file|folder|directory)\b", low):
+        site = (m.group(1) or m.group(3) or "google").lower()
+        if site == "firefox":
+            site = "google"
+        query = m.group(2).strip().strip("\"'.,!?")
+        is_web_cue = bool(
+            re.search(r"\b(?:search|google|look\s+up|youtube|wikipedia|github|firefox)\b", low)
+        )
+        if is_web_cue and query and len(query) >= 2:
+            return _make_parsed(
+                raw_text,
+                "open_app",
+                {"app_name": "firefox", "query": query, "site": site},
+                0.96,
+            )
+
+    # 4. Firefox direct website open: "open youtube" / "open github in firefox" / "go to python.org"
+    if re.search(r"\b(?:open|launch|go\s+to|visit|browse|show)\b", low):
+        for site_key, site_url in _KNOWN_WEBSITES.items():
+            if re.search(rf"\b{re.escape(site_key)}\b", low):
+                return _make_parsed(
+                    raw_text,
+                    "open_app",
+                    {"app_name": "firefox", "url": site_url},
+                    0.96,
+                )
+        m_dom = re.search(
+            r"\b(?:open|go\s+to|visit|browse)\s+(?:firefox\s+(?:and\s+)?(?:go\s+to\s+)?)?"
+            r"((?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+)\b",
+            low,
+        )
+        if m_dom:
+            dom = m_dom.group(1)
+            if not re.search(r"\.(?:txt|md|py|log|csv|json|pdf|png|jpg|mp4|mp3|zip|sh)$", dom):
+                return _make_parsed(
+                    raw_text,
+                    "open_app",
+                    {"app_name": "firefox", "url": dom},
+                    0.95,
+                )
+
+    # 5. Expanded Ubuntu Desktop apps (open or close, never hijacking folder commands)
+    if not re.search(r"\b(?:folder|directory)\b", low):
+        is_close = bool(re.search(r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b", low))
+        is_open = bool(re.search(r"\b(?:open|launch|start|run|show|bring\s+up|need|want)\b", low))
+        if is_close or is_open:
+            for pat, app_key in _EXPANDED_APP_SYNONYMS:
+                if re.search(pat, low):
+                    intent = "close_app" if is_close else "open_app"
+                    return _make_parsed(raw_text, intent, {"app_name": app_key}, 0.95)
+
+    # 6. Extra real OS diagnostics already whitelisted in validator.py
+    if re.search(r"\b(?:ip\s*address|my\s+ip|check\s+ip|show\s+ip|network\s+ip|local\s+ip)\b", low):
+        return _make_parsed(raw_text, "get_ip", {}, 0.96)
+    if re.search(r"\b(?:uptime|how\s+long\s+(?:has\s+)?(?:the\s+|my\s+)?(?:computer|pc|laptop|system)\s+been\s+(?:on|running|up))\b", low):
+        return _make_parsed(raw_text, "system_uptime", {}, 0.96)
+
+    # 7. Numeric volume setting naturally ("make sound 70", "volume 45 percent")
+    m_vol = re.search(r"\b(?:volume|sound|audio)\b.*?(\d{1,3})\s*(?:%|percent)?\b", low)
+    if m_vol:
+        lvl = int(m_vol.group(1))
+        if 0 <= lvl <= 100:
+            return _make_parsed(raw_text, "adjust_volume", {"value": lvl}, 0.95)
+
+    return None
 
 
 def resolve_conversational_command(raw_text: str) -> str | None:
@@ -82,31 +330,45 @@ def resolve_conversational_command(raw_text: str) -> str | None:
     when the primary classifier does not recognize them directly.
     Never rewrites blocked keywords (e.g. 'chrome', 'sudo', 'delete everything').
     """
-    clean = (raw_text or "").strip()
+    clean = normalize_spoken_text(raw_text)
     if not clean:
         return None
     low = clean.lower()
 
-    # Never rewrite requests referencing blocked apps (e.g. chrome, spotify)
-    if re.search(r"\b(?:chrome|google\s+chrome|spotify)\b", low):
+    if _BLOCKED_APP_GUARD_RE.search(low):
         return None
 
-    # 1. Check explicit natural-language patterns
     for pattern, canonical in _CONVERSATIONAL_RULES:
         if re.search(pattern, low):
             return canonical
 
-    # 2. Strip polite conversational fillers ("hey can you please open firefox for me" -> "open firefox")
     stripped = _FILLER_PREFIX_RE.sub("", clean).strip()
     stripped = _FILLER_SUFFIX_RE.sub("", stripped).strip()
     if stripped and stripped.lower() != low:
         return stripped
+    if clean.lower() != (raw_text or "").strip().lower():
+        return clean
     return None
 
 
-def _blocked(raw_text, message):
-    return {"text": raw_text or "", "intent": "unknown", "confidence": 0.0, "entities": {},
-            "status": "blocked_security", "error_message": message, "needs_confirmation": False}
+def _blocked(raw_text, message, sec_ms: float = 0.0):
+    return {
+        "text": raw_text or "",
+        "intent": "unknown",
+        "confidence": 0.0,
+        "entities": {},
+        "status": "blocked_security",
+        "error_message": message,
+        "needs_confirmation": False,
+        "pipeline": {
+            "voice_ms": None,
+            "ai_ms": 0.0,
+            "security_ms": round(sec_ms, 2),
+            "security_state": "blocked",
+            "exec_ms": None,
+            "exec_state": "skipped",
+        },
+    }
 
 
 def check_command(raw_text: str):
@@ -120,40 +382,185 @@ def check_command(raw_text: str):
     text = (raw_text or "").strip()
     if not text:
         parsed = parse_voice_command(text)
+        parsed["pipeline"] = {
+            "voice_ms": None, "ai_ms": 0.0, "security_ms": 0.0,
+            "security_state": "skipped", "exec_ms": None, "exec_state": "skipped",
+        }
         return parsed, "failed"
 
+    t_sec0 = time.perf_counter()
     sentence_check = _validator.validate_text(text)
+    sec_ms = (time.perf_counter() - t_sec0) * 1000.0
     if sentence_check["status"] == "rejected":
-        return _blocked(text, sentence_check["error"]), "blocked"
+        return _blocked(text, sentence_check["error"], sec_ms=sec_ms), "blocked"
 
-    parsed = parse_voice_command(text)
-    if parsed.get("status") == "failed" or parsed.get("intent") == "unknown":
-        canonical = resolve_conversational_command(text)
-        if canonical:
-            rewritten = parse_voice_command(canonical)
-            if rewritten.get("status") != "failed" and rewritten.get("intent") != "unknown":
-                rewritten["text"] = text
-                parsed = rewritten
+    t_ai0 = time.perf_counter()
+    structured = resolve_structured_command(text)
+    if structured is not None:
+        parsed = structured
+    else:
+        parsed = parse_voice_command(text)
+        if parsed.get("status") == "failed" or parsed.get("intent") == "unknown":
+            canonical = resolve_conversational_command(text)
+            if canonical:
+                rewritten = parse_voice_command(canonical)
+                if rewritten.get("status") != "failed" and rewritten.get("intent") != "unknown":
+                    rewritten["text"] = text
+                    parsed = rewritten
+    ai_ms = (time.perf_counter() - t_ai0) * 1000.0
 
     if parsed.get("status") == "failed" or parsed.get("intent") == "unknown":
+        parsed["pipeline"] = {
+            "voice_ms": None, "ai_ms": round(ai_ms, 2), "security_ms": round(sec_ms, 2),
+            "security_state": "skipped", "exec_ms": None, "exec_state": "skipped",
+        }
         return parsed, "failed"
 
+    t_sec1 = time.perf_counter()
     intent_check = _validator.validate(parsed)
+    sec_ms += (time.perf_counter() - t_sec1) * 1000.0
     if intent_check.get("status") == "rejected":
         parsed["status"] = "blocked_security"
         parsed["error_message"] = intent_check.get("error") or "Blocked by OS security"
+        parsed["pipeline"] = {
+            "voice_ms": None, "ai_ms": round(ai_ms, 2), "security_ms": round(sec_ms, 2),
+            "security_state": "blocked", "exec_ms": None, "exec_state": "skipped",
+        }
         return parsed, "blocked"
+
+    parsed["pipeline"] = {
+        "voice_ms": None,
+        "ai_ms": round(ai_ms, 2),
+        "security_ms": round(sec_ms, 2),
+        "security_state": "needs_confirmation" if parsed.get("needs_confirmation") else "approved",
+        "exec_ms": None,
+        "exec_state": "pending",
+    }
     return parsed, "ok"
+
+
+def _try_chained_commands(raw_text: str, confirmed: bool = False) -> dict | None:
+    """
+    Safely execute 2–3 commands chained with 'and' / 'and then' ONLY when:
+    1) The full raw sentence already passed validator.validate_text()
+    2) The sentence is NOT a single create+write or firefox+search/browse command
+    3) Every sub-clause is validated through check_command() before ANY step runs.
+    """
+    text = (raw_text or "").strip()
+    if not text or not re.search(r"\s+(?:and\s+then|then|and)\s+", text, re.IGNORECASE):
+        return None
+    # Single rich commands that naturally contain 'and' (file write or firefox web/search)
+    if re.search(
+        r"\b(?:create|make|new)\s+(?:a\s+)?(?:text\s+)?(?:file|note)\b.*\band\s+(?:write|put|add|say)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return None
+    if re.search(r"\bfirefox\b.*\band\s+(?:search|go\s+to|visit|open\s+(?:youtube|google|github|wikipedia|chatgpt))\b", text, re.IGNORECASE):
+        return None
+
+    parts = [p.strip() for p in re.split(r"\s+(?:and\s+then|then|and)\s+", text, flags=re.IGNORECASE) if p.strip()]
+    if not (2 <= len(parts) <= 3):
+        return None
+
+    checked: list[dict] = []
+    total_ai = 0.0
+    total_sec = 0.0
+    for part in parts:
+        p_cmd, verdict = check_command(part)
+        pipe = p_cmd.get("pipeline") or {}
+        total_ai += float(pipe.get("ai_ms") or 0.0)
+        total_sec += float(pipe.get("security_ms") or 0.0)
+        if verdict == "blocked":
+            p_cmd["text"] = text
+            return p_cmd
+        if verdict != "ok":
+            return None
+        checked.append(p_cmd)
+
+    if not confirmed and any(c.get("needs_confirmation") for c in checked):
+        first_risky = next(c for c in checked if c.get("needs_confirmation"))
+        first_risky["text"] = text
+        return execute(first_risky)
+
+    t_ex0 = time.perf_counter()
+    outputs: list[str] = []
+    intents: list[str] = []
+    all_ok = True
+    first_err: str | None = None
+    for idx, step_cmd in enumerate(checked, 1):
+        if confirmed:
+            step_cmd["confirmed"] = True
+        res = execute(step_cmd)
+        intents.append(str(res.get("intent") or "unknown"))
+        if res.get("status") == "needs_confirmation":
+            res["text"] = text
+            return res
+        if res.get("status") != "executed":
+            all_ok = False
+            first_err = first_err or res.get("error_message")
+            outputs.append(f"[{idx}] {step_cmd.get('text')}: {res.get('error_message') or res.get('status')}")
+        else:
+            step_out = (res.get("entities") or {}).get("output") or "Done."
+            outputs.append(f"[{idx}] {step_cmd.get('text')} -> {step_out}")
+    ex_ms = (time.perf_counter() - t_ex0) * 1000.0
+
+    return {
+        "text": text,
+        "intent": " + ".join(intents),
+        "confidence": round(min(float(c.get("confidence") or 0.9) for c in checked), 2),
+        "entities": {"steps": str(len(checked)), "output": "\n".join(outputs)},
+        "status": "executed" if all_ok else "failed",
+        "error_message": None if all_ok else first_err,
+        "needs_confirmation": False,
+        "pipeline": {
+            "voice_ms": None,
+            "ai_ms": round(total_ai, 2),
+            "security_ms": round(total_sec, 2),
+            "security_state": "approved",
+            "exec_ms": round(ex_ms, 2),
+            "exec_state": "executed" if all_ok else "failed",
+        },
+    }
 
 
 def process_text_command(raw_text: str, confirmed: bool = False) -> dict:
     """Run a spoken/typed command through AI -> Security -> Executor and return the result JSON."""
+    text = (raw_text or "").strip()
+    if text:
+        t_s0 = time.perf_counter()
+        sent_chk = _validator.validate_text(text)
+        if sent_chk["status"] == "rejected":
+            return _blocked(text, sent_chk["error"], sec_ms=(time.perf_counter() - t_s0) * 1000.0)
+        chained = _try_chained_commands(text, confirmed=confirmed)
+        if chained is not None:
+            return chained
+
     parsed, verdict = check_command(raw_text)
+    pipeline = dict(parsed.get("pipeline") or {})
     if verdict != "ok":
         return parsed
     if confirmed:
         parsed["confirmed"] = True
-    return execute(parsed)
+
+    t_ex0 = time.perf_counter()
+    result = execute(parsed)
+    ex_ms = (time.perf_counter() - t_ex0) * 1000.0
+
+    st = result.get("status")
+    pipeline["exec_ms"] = round(ex_ms, 2)
+    if st == "needs_confirmation":
+        pipeline["security_state"] = "needs_confirmation"
+        pipeline["exec_state"] = "awaiting_confirm"
+    elif st == "blocked_security":
+        pipeline["security_state"] = "blocked"
+        pipeline["exec_state"] = "skipped"
+    elif st == "executed":
+        pipeline["exec_state"] = "executed"
+    else:
+        pipeline["exec_state"] = "failed"
+    result["pipeline"] = pipeline
+    return result
 
 
 # ------------------------------------------------------------------ voice
@@ -685,20 +1092,40 @@ def voice_command_for_gui(
     stop_event: threading.Event | None = None,
 ) -> dict:
     """Used by the GUI Start button: listen with live level meter, transcribe, then run the pipeline."""
+    t_v0 = time.perf_counter()
     text = listen_once_with_meter(
         level_callback=level_callback,
         stage_callback=stage_callback,
         stop_event=stop_event,
     )
+    voice_ms = round((time.perf_counter() - t_v0) * 1000.0, 1)
     if not text:
-        return {"text": "", "intent": "unknown", "confidence": 0.0, "entities": {},
-                "status": "failed", "error_message": "No speech detected"}
+        return {
+            "text": "",
+            "intent": "unknown",
+            "confidence": 0.0,
+            "entities": {},
+            "status": "failed",
+            "error_message": "No speech detected",
+            "pipeline": {
+                "voice_ms": voice_ms,
+                "ai_ms": 0.0,
+                "security_ms": 0.0,
+                "security_state": "skipped",
+                "exec_ms": None,
+                "exec_state": "skipped",
+            },
+        }
     if stage_callback:
         try:
             stage_callback("processing")
         except Exception:
             pass
-    return process_text_command(text)
+    result = process_text_command(text)
+    pipe = dict(result.get("pipeline") or {})
+    pipe["voice_ms"] = voice_ms
+    result["pipeline"] = pipe
+    return result
 
 
 # ------------------------------------------------------------------ terminal modes
