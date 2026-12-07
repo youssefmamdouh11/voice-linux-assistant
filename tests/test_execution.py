@@ -926,7 +926,7 @@ def test_hello_liny_wake_detector_and_unix_ipc() -> None:
         start_gui_ipc_server,
     )
 
-    for phrase in ("Hello Liny", "hello lenny", "Hello Linny!", "Hey Liny", "Hey Linux", "هالو ليني"):
+    for phrase in ("Hello Liny", "hello lenny", "Hello Linny!", "Hey Liny", "Hey Linux", "hey leniux", "hey lenux", "هالو ليني"):
         matched, tail = is_hello_liny(phrase)
         assert matched is True and tail == "", (phrase, matched, tail)
 
@@ -958,3 +958,26 @@ def test_hello_liny_wake_detector_and_unix_ipc() -> None:
             assert received == [{"action": "listen"}]
     finally:
         cleanup_gui_ipc()
+
+
+def test_fast_stt_ctc_decoder_and_egyptian_ctc_fixups() -> None:
+    """Verify greedy CTC decoder for Egyptian Wav2Vec2 ONNX and glottal-drop Egyptian commands."""
+    from execution.fast_stt import decode_ctc_ids
+    from main import check_command
+
+    id2tok = {0: "|", 6: "ا", 11: "ج", 12: "ح", 14: "د", 18: "س", 26: "ف", 29: "ل", 35: "ي", 40: "[PAD]"}
+    # Repeated letters & [PAD] tokens collapse cleanly, '|' -> space
+    ids = [40, 6, 6, 26, 40, 26, 0, 29, 29, 35, 40]
+    assert decode_ctc_ids(ids, id2tok, pad_id=40) == "افف لي"
+
+    # Glottal-dropped / CTC Egyptian phonetic variants still resolve accurately
+    for phrase, expected_intent in (
+        ("فتح يوتوب", "open_app"),
+        ("افتح فايرفوك", "open_app"),
+        ("قفل فايرفكس", "close_app"),
+        ("عالي الصوت", "volume_up"),
+        ("واطي الصوت", "volume_down"),
+        ("مساحه الهرد", "disk_usage"),
+    ):
+        parsed, verdict = check_command(phrase)
+        assert verdict == "ok" and parsed["intent"] == expected_intent, (phrase, parsed)

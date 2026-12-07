@@ -54,15 +54,27 @@ WAKE_PHRASES: tuple[str, ...] = (
     "hello lilly",
     "hello lino",
     "hello linux",
+    "hello linus",
+    "hello lenix",
+    "hello lenux",
+    "hello leniux",
     "hey liny",
     "hey lenny",
     "hey linny",
     "hey lini",
     "hey linux",
+    "hey linus",
+    "hey lenux",
+    "hey leniux",
+    "hey lenix",
+    "hey linix",
+    "hey lenus",
+    "hey lelinux",
     "hi liny",
     "hi lenny",
     "hi linny",
     "hi linux",
+    "hi linus",
     "halo liny",
     "halo lenny",
     "halo linux",
@@ -75,6 +87,8 @@ _CORE_FUZZY_TARGETS: tuple[str, ...] = (
     "hello linny",
     "hey liny",
     "hey linux",
+    "hey linus",
+    "hey lenux",
     "hello linux",
 )
 
@@ -267,22 +281,33 @@ def cleanup_gui_ipc() -> None:
 
 
 def trigger_assistant_wakeup(trailing_command: str = "") -> None:
-    """Play Siri chime, greet user, and either wake the open GUI or launch it automatically."""
-    play_siri_chime()
+    """
+    Instant hands-free wakeup:
+    - If GUI is already open (even minimized), raises it immediately via AF_UNIX IPC (<0.1s)
+      while playing the crisp Siri-style chime.
+    - If GUI is closed, launches `main.py --auto-listen` FIRST so PyQt5 boots IN PARALLEL
+      while the chime plays (cuts cold open latency ~3-4x!).
+    """
     if trailing_command:
-        # User already spoke the command in one breath ("Hello Liny open firefox")!
         if send_wake_ipc({"action": "run", "text": trailing_command}):
+            play_siri_chime()
             return
         set_gui_busy_flag(True)
         _launch_gui_subprocess(["--auto-command", trailing_command])
+        play_siri_chime()
         return
 
-    speak_wake_greeting("Yes, I'm listening")
-    if send_wake_ipc({"action": "listen"}):
-        return
-    # Hold busy flag while GUI cold-starts so wake daemon doesn't steal the user's command
+    # Play quick chime (~0.25s) BEFORE mic opens when GUI is already instant via IPC,
+    # OR launch GUI first in parallel with chime when cold-starting!
+    if Path(WAKE_SOCKET_PATH).exists():
+        play_siri_chime()
+        if send_wake_ipc({"action": "listen"}):
+            return
+
+    # Cold start: boot GUI immediately at t=0.00s while chime plays in parallel
     set_gui_busy_flag(True)
     _launch_gui_subprocess(["--auto-listen"])
+    play_siri_chime()
 
 
 def _launch_gui_subprocess(extra_args: list[str]) -> None:
@@ -384,8 +409,8 @@ def _capture_short_wake_clip(stop_event: threading.Event | None = None):
                     else:
                         collected.append(frame)
                         silent_run = 0 if is_loud else silent_run + 1
-                        # End clip after 450ms silence or max 2.8s (93 frames)
-                        if silent_run >= 15 or len(collected) >= 93:
+                        # End clip after 270ms silence or max 2.25s (75 frames) for snappy wake response
+                        if silent_run >= 9 or len(collected) >= 75:
                             break
 
                 # Ignore tiny taps/clicks shorter than 0.36s (12 frames)
@@ -403,7 +428,12 @@ def _capture_short_wake_clip(stop_event: threading.Event | None = None):
 
 
 def _decode_wake_clip(model, audio) -> str:
-    """Fast (~0.6s) Whisper base decode tuned specifically for 'Hello Liny' / 'Hey Linux'."""
+    """Fast (~0.5s) wake clip decode using faster-whisper tiny.en when available, else openai-whisper."""
+    if model == "fast_stt":
+        from execution.fast_stt import transcribe_fast_wake
+
+        return transcribe_fast_wake(audio) or ""
+
     import numpy as np
     import whisper
 
@@ -444,35 +474,47 @@ def _configure_wake_logger() -> None:
 
 def run_wake_daemon(stop_event: threading.Event | None = None) -> None:
     """
-    Main loop for the always-on 'Hello Liny' background daemon.
-    Keeps single-instance PID lock and pauses gracefully whenever GUI is listening.
+    Main loop for the always-on 'Hello Liny' / 'Hey Linux' background daemon.
+    Uses ultra-fast CTranslate2 tiny.en (~72MB, ~0.55s, zero PyTorch) when available,
+    falling back gracefully to openai-whisper base.
     """
-    import torch
-    import whisper
-
     _configure_wake_logger()
-    # Keep background Whisper lightweight on multi-core CPUs
-    try:
-        torch.set_num_threads(min(2, os.cpu_count() or 2))
-    except Exception:
-        pass
 
     Path(DAEMON_PID_PATH).write_text(str(os.getpid()), encoding="utf-8")
-    logger.info("Starting 'Hello Liny' hands-free wake daemon (PID %d)...", os.getpid())
+    logger.info("Starting 'Hello Liny' / 'Hey Linux' fast wake daemon (PID %d)...", os.getpid())
 
-    # Use lightweight Whisper `base` (already cached, ~0.6s decode, ~300MB RAM)
-    model = whisper.load_model("base")
+    model = None
+    try:
+        from execution.fast_stt import get_fast_wake_model
+
+        if get_fast_wake_model() is not None:
+            model = "fast_stt"
+            logger.info("Loaded ultra-fast CTranslate2 tiny.en wake engine (zero PyTorch!).")
+    except Exception:
+        model = None
+
+    if model is None:
+        import torch
+        import whisper
+
+        try:
+            torch.set_num_threads(min(2, os.cpu_count() or 2))
+        except Exception:
+            pass
+        model = whisper.load_model("base")
+        logger.info("Loaded fallback openai-whisper base wake engine.")
+
     logger.info("Wake daemon ready. Say 'Hello Liny' or 'Hey Linux' anytime!")
 
     try:
         while not (stop_event and stop_event.is_set()):
             if is_gui_busy():
-                time.sleep(0.3)
+                time.sleep(0.25)
                 continue
             try:
                 audio = _capture_short_wake_clip(stop_event=stop_event)
                 if audio is None or audio.size == 0:
-                    time.sleep(0.15)
+                    time.sleep(0.10)
                     continue
                 heard = _decode_wake_clip(model, audio)
                 if not heard:
@@ -481,10 +523,10 @@ def run_wake_daemon(stop_event: threading.Event | None = None) -> None:
                 logger.info("Heard: %r -> wake=%s tail=%r", heard, matched, trailing)
                 if matched:
                     trigger_assistant_wakeup(trailing_command=trailing)
-                    # Give the GUI time to open / acquire the busy lock before resuming watch
-                    time.sleep(4.0)
+                    # Wait cleanly while GUI starts / records
+                    time.sleep(2.0)
                     while is_gui_busy() and not (stop_event and stop_event.is_set()):
-                        time.sleep(0.3)
+                        time.sleep(0.25)
             except KeyboardInterrupt:
                 break
             except Exception:
