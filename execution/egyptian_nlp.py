@@ -263,7 +263,8 @@ _CLOSE_VERB_RE = re.compile(
 )
 
 _AR_FILLER_STRIP_RE = re.compile(
-    r"^(?:(?:يا\s+(?:سيدي|باشا|صاحبي|معلم|اسطي|برو|لينكس|مساعد|عم)|لو\s+سمحت|من\s+فضلك|ممكن|بقولك|طب|طيب|بص|يلا|عاوزك|عايزك|ممكن\s+تعمل|لو\s+تقدر)\s+)+"
+    r"^(?:(?:يا\s+(?:سيدي|باشا|صاحبي|معلم|اسطي|برو|لينكس|مساعد|عم)|لو\s+سمحت|من\s+فضلك|ممكن|بقولك|طب|طيب|بص|يلا|"
+    r"اريد\s+ان\s+اقوم\s+ب|اريد\s+ان|اقوم\s+ب|قم\s+ب|عاوزك|عايزك|ممكن\s+تعمل|لو\s+تقدر)\s+)+"
 )
 _AR_SUFFIX_STRIP_RE = re.compile(r"\s+(?:لو\s+سمحت|من\s+فضلك|دلوقتي|بسرعه|يا\s+\S+|شكرا|بليز)$")
 
@@ -314,7 +315,7 @@ def _clean_extracted_filename(raw_name: str, is_folder: bool = False) -> str:
     """
     s = raw_name.strip().strip("\"'.,!?،؛")
     s = _AR_SUFFIX_STRIP_RE.sub("", s).strip()
-    s = re.sub(r"^(?:جديد\s+)?(?:اسمه|باسم|اسمو)\s+", "", s).strip()
+    s = re.sub(r"^(?:جديد\s+)?(?:اسمه|باسم|اسمو|اسمي|اسما|المسمي|يسمي)\s+", "", s).strip()
     # Handle trailing spoken "تكست" / "تيكست" without "دوت"
     if not is_folder:
         s = re.sub(r"\s+(?:دوت|دو|نقطه)?\s*(?:تكست|تيكست|تي\s*اكس\s*تي|text|txt)$", ".txt", s, flags=re.IGNORECASE)
@@ -364,9 +365,9 @@ def split_arabic_chain(raw_text: str) -> list[str] | None:
         return None
     norm = normalize_arabic(raw_text)
 
-    if re.search(r"(?:ملف|فايل).*(?:واكتب|و\s*اكتب|جواه|فيه)", norm):
+    if re.search(r"(?:ملف|فايل|\bfile\b).*(?:واكتب|و\s*اكتب|وتكتب|و\s*تكتب|جواه|فيه|write)", norm, re.IGNORECASE):
         return None
-    if re.search(r"(?:فايرفوكس|المتصفح|يوتيوب|جوجل).*(?:وابحث|ودور|وخش)", norm):
+    if re.search(r"(?:فايرفوكس|firefox|المتصفح|يوتيوب|youtube|جوجل|google).*(?:وابحث|ودور|وخش|search)", norm, re.IGNORECASE):
         return None
 
     parts = re.split(
@@ -479,11 +480,11 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
     if re.search(r"(?:باش|bash)", norm, re.IGNORECASE) and _CLOSE_VERB_RE.search(norm):
         return _make_cmd(raw_text, "close_app", {"app_name": "bash"}, 0.95)
 
-    # 1. Create file AND write text inside it (supports mixed Arabic+English & optional filename!)
+    # 1. Create file AND write text inside it (supports Egyptian 'تعملي'/'اعملي', MSA, and mixed Arabic+English!)
     m = re.search(
-        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make|new)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b|\bnote\b)\s+"
-        r"(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|\b(?:named|called)\b)\s+)?(.+?)\s+"
-        r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|حط|ضيف|\b(?:write|put|add|saying)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
+        r"(?:اعمل(?:ل?ي)?|تعمل(?:ل?ي)?|بعمل|انشئ|انشاء|سوي|عمل|\b(?:create|make|new)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b|\bnote\b)\s+"
+        r"(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|اسمي|اسما|المسمي|يسمي|\b(?:named|called)\b)\s+)?(.+?)\s+"
+        r"(?:(?:و|and)\s*)?(?:اكتب(?:ل?ي)?|تكتب(?:ل?ي)?|كتابه|حط|ضيف|\b(?:write|put|add|saying)\b)\s+(?:في\s+جواه|جواه|فيه|داخله|جوه|في|inside|in\s+it)?\s*(.+)$",
         norm,
         re.IGNORECASE,
     )
@@ -491,23 +492,23 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
         fname = _clean_extracted_filename(m.group(1), is_folder=False)
         orig_content = _extract_original_tail(
             raw_text,
-            r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|أكتب(?:لي)?|حط|ضيف|\b(?:write|put|add|saying)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
+            r"(?:(?:و|and)\s*)?(?:اكتب(?:ل?ي)?|أكتب(?:ل?ي)?|تكتب(?:ل?ي)?|كتابة|كتابه|حط|ضيف|\b(?:write|put|add|saying)\b)\s+(?:في\s+جواه|جواه|فيه|داخله|جوه|في|inside|in\s+it)?\s*(.+)$",
         )
         content = orig_content or m.group(2).strip()
         if fname and content:
             return _make_cmd(raw_text, "create_file", {"file_name": fname, "content": content}, 0.96)
 
-    # 1b. Create file & write WITHOUT specifying a filename ("اعمل file واكتب hello youssef")
+    # 1b. Create file & write WITHOUT specifying a filename ("عاوزك تعملي ملف وتكتب في جواه hello youssef")
     m = re.search(
-        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b|\bnote\b)\s+"
-        r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|حط|ضيف|\b(?:write|put|add)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
+        r"(?:اعمل(?:ل?ي)?|تعمل(?:ل?ي)?|بعمل|انشئ|انشاء|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b|\bnote\b)\s+"
+        r"(?:(?:و|and)\s*)?(?:اكتب(?:ل?ي)?|تكتب(?:ل?ي)?|كتابه|حط|ضيف|\b(?:write|put|add)\b)\s+(?:في\s+جواه|جواه|فيه|داخله|جوه|في|inside|in\s+it)?\s*(.+)$",
         norm,
         re.IGNORECASE,
     )
     if m:
         orig_content = _extract_original_tail(
             raw_text,
-            r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|أكتب(?:لي)?|حط|ضيف|\b(?:write|put|add)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
+            r"(?:(?:و|and)\s*)?(?:اكتب(?:ل?ي)?|أكتب(?:ل?ي)?|تكتب(?:ل?ي)?|كتابة|كتابه|حط|ضيف|\b(?:write|put|add)\b)\s+(?:في\s+جواه|جواه|فيه|داخله|جوه|في|inside|in\s+it)?\s*(.+)$",
         )
         content = orig_content or m.group(1).strip()
         if content:
@@ -579,9 +580,9 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
             return _make_cmd(raw_text, "move_file", {"file_name": src, "destination": dst}, 0.94, needs_confirmation=True)
         return _make_cmd(raw_text, "copy_file", {"file_name": src, "destination": dst}, 0.94)
 
-    # 5. Create folder / Create empty file (mixed Arabic+English + multi-word + smart defaults!)
+    # 5. Create folder / Create empty file (mixed Arabic+English + MSA + multi-word + smart defaults!)
     m = re.search(
-        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:فولدر|مجلد|\bfolder\b|\bdirectory\b)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|\b(?:named|called)\b)\s+)?(.+))?$",
+        r"(?:اعمل(?:ل?ي)?|تعمل(?:ل?ي)?|بعمل|انشئ|انشاء|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:فولدر|مجلد|\bfolder\b|\bdirectory\b)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|اسمي|اسما|المسمي|يسمي|\b(?:named|called)\b)\s+)?(.+))?$",
         norm,
         re.IGNORECASE,
     )
@@ -590,7 +591,7 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
         return _make_cmd(raw_text, "create_folder", {"folder_name": folder}, 0.96)
 
     m = re.search(
-        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|\b(?:named|called)\b)\s+)?(.+))?$",
+        r"(?:اعمل(?:ل?ي)?|تعمل(?:ل?ي)?|بعمل|انشئ|انشاء|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|اسمي|اسما|المسمي|يسمي|\b(?:named|called)\b)\s+)?(.+))?$",
         norm,
         re.IGNORECASE,
     )

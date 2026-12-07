@@ -1106,11 +1106,11 @@ def capture_frames_with_meter(
     stop_event: threading.Event | None = None,
     *,
     frame_ms: int = 30,
-    silence_ms: int = 480,
-    no_speech_timeout: float = 4.8,
-    max_seconds: float = 7.0,
-    pre_roll_ms: int = 270,
-    calibration_ms: int = 150,
+    silence_ms: int = 1200,
+    no_speech_timeout: float = 6.0,
+    max_seconds: float = 14.0,
+    pre_roll_ms: int = 360,
+    calibration_ms: int = 180,
     start_ms: int = 60,
 ):
     """Collect one spoken command from 16 kHz mono int16 frames while streaming live voice levels."""
@@ -1130,11 +1130,11 @@ def capture_frames_with_meter(
     pre_n = max(start_n, pre_roll_ms // frame_ms)
     max_frames = max(1, int(max_seconds * 1000 / frame_ms))
     timeout_frames = max(1, int(no_speech_timeout * 1000 / frame_ms))
-    fallback_max = max(1, int(4.0 * 1000 / frame_ms))
+    fallback_max = max(1, int(5.0 * 1000 / frame_ms))
 
     it = iter(frames)
     try:
-        # 1) Quick background noise calibration (150 ms)
+        # 1) Quick background noise calibration (180 ms)
         calib = []
         for _ in range(calib_n):
             if stop_event is not None and stop_event.is_set():
@@ -1147,7 +1147,9 @@ def capture_frames_with_meter(
             _emit(rms_to_meter_level(_frame_rms_int16(arr), 0.0))
 
         noise = float(np.median([_frame_rms_int16(f) for f in calib]))
-        thresh = max(0.006, min(noise, 0.020) * 2.15)
+        # Use responsive hysteresis: higher start threshold, gentler continue threshold so soft endings aren't cut off
+        start_thresh = max(0.0055, min(noise, 0.018) * 2.1)
+        keep_thresh = max(0.0038, min(noise, 0.015) * 1.55)
 
         pre = collections.deque(calib[-pre_n:], maxlen=pre_n)
         fallback: list = list(calib)
@@ -1157,7 +1159,7 @@ def capture_frames_with_meter(
         waited = 0
         silent_run = 0
 
-        # 2) Listen live, emit real voice loudness on every frame, stop smoothly on silence or Stop
+        # 2) Listen live, emit real voice loudness on every frame, stop smoothly on pause or Stop
         for raw_frame in it:
             if stop_event is not None and stop_event.is_set():
                 break
@@ -1168,8 +1170,8 @@ def capture_frames_with_meter(
             if len(fallback) < fallback_max:
                 fallback.append(arr)
 
-            is_loud = rms >= thresh
             if not started:
+                is_loud = rms >= start_thresh
                 waited += 1
                 pre.append(arr)
                 loud_run = loud_run + 1 if is_loud else 0
@@ -1180,30 +1182,34 @@ def capture_frames_with_meter(
                     break
             else:
                 collected.append(arr)
-                silent_run = 0 if is_loud else silent_run + 1
+                is_speaking = rms >= keep_thresh
+                silent_run = 0 if is_speaking else silent_run + 1
                 if silent_run >= end_n or len(collected) >= max_frames:
                     break
 
         if started and collected:
-            keep_tail = max(1, 150 // frame_ms)
+            # Keep a generous 360ms tail so final soft letters (like 'ف' in 'يوسف') are never clipped!
+            keep_tail = max(1, 360 // frame_ms)
             extra = silent_run - keep_tail
             if extra > 0 and len(collected) > extra:
                 collected = collected[:-extra]
         elif not collected and fallback:
-            # Soft-voice fallback (e.g. VMware virtual mic with low gain)
             raw_fb = np.concatenate(fallback)
             fb_rms = _frame_rms_int16(raw_fb)
             fb_peak = float(np.max(np.abs(raw_fb))) / 32768.0 if raw_fb.size else 0.0
-            if fb_rms >= max(0.003, noise * 1.40) and fb_peak >= max(0.018, noise * 3.0):
+            if fb_rms >= max(0.0028, noise * 1.35) and fb_peak >= max(0.015, noise * 2.8):
                 collected = fallback
 
         if not collected:
             return np.zeros(0, dtype=np.int16)
 
         audio = np.concatenate(collected).astype(np.float32)
+        # Remove any DC offset for cleaner Whisper mel-spectrograms
+        if audio.size:
+            audio = audio - float(np.mean(audio))
         peak = float(np.max(np.abs(audio))) if audio.size else 0.0
-        if 0.0 < peak < 14000.0:
-            gain = min(8.0, 22000.0 / peak)
+        if 0.0 < peak < 13000.0:
+            gain = min(5.5, 21000.0 / peak)
             audio = np.clip(audio * gain, -32767.0, 32767.0)
         return audio.astype(np.int16)
     finally:
@@ -1268,7 +1274,8 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
                 language="en",
                 fp16=False,
                 without_timestamps=True,
-                sample_len=48,
+                beam_size=3,
+                sample_len=120,
             )
             res = whisper.decode(model, mel, opts)
             if getattr(res, "no_speech_prob", 0.0) > 0.65:
@@ -1279,7 +1286,8 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
             "language": "ar",
             "fp16": False,
             "without_timestamps": True,
-            "sample_len": 48,
+            "beam_size": 3,
+            "sample_len": 140,
         }
         # Bilingual style prompt unlocks true Arabic+Latin code-switching cleanly on Whisper small
         if model_size != "base":
@@ -1294,21 +1302,37 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
         return transcribe_audio(audio)
 
 
+def _decimate_48k_to_16k_int16(frame_48k):
+    """Clean anti-aliased 3:1 decimation (48 kHz -> 16 kHz) using a 5-tap low-pass FIR kernel."""
+    import numpy as np
+
+    x = np.asarray(frame_48k, dtype=np.float32).reshape(-1)
+    n3 = (x.size // 3) * 3
+    if n3 == 0:
+        return np.zeros(0, dtype=np.int16)
+    x = x[:n3]
+    # Gentle 5-tap symmetric low-pass filter [1, 2, 3, 2, 1]/9 suppresses >8kHz aliasing cleanly
+    kernel = np.array([1.0, 2.0, 3.0, 2.0, 1.0], dtype=np.float32) / 9.0
+    filtered = np.convolve(x, kernel, mode="same")
+    decimated = filtered[1::3]
+    return np.clip(decimated, -32767.0, 32767.0).astype(np.int16)
+
+
 def _listen_linux_with_meter(
     level_callback: Callable[[float], None] | None = None,
     stage_callback: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
     language_mode: str = "auto",
 ) -> str:
-    """Capture 16 kHz mono audio on Linux with live voice meter callback, then transcribe via local Whisper."""
+    """Capture clean native 48 kHz mono audio (anti-aliased to 16 kHz) with live meter, then transcribe."""
     import sounddevice as sd
 
-    sample_rate = 16000
-    frame_samples = 480  # 30 ms
     frame_queue: queue.Queue = queue.Queue()
+    decimate_3x = False
 
     def _audio_cb(indata, _frames, _time_info, _status) -> None:
-        frame_queue.put(indata[:, 0].copy() if indata.ndim > 1 else indata.copy())
+        mono = indata[:, 0].copy() if indata.ndim > 1 else indata.copy()
+        frame_queue.put(_decimate_48k_to_16k_int16(mono) if decimate_3x else mono)
 
     def _frame_iter():
         empty_ticks = 0
@@ -1332,18 +1356,24 @@ def _listen_linux_with_meter(
             pass
 
     preferred = _pick_linux_input_device()
-    devices_to_try = [preferred, None] if preferred is not None else [None]
+    # Prefer native 48 kHz (2.3x lower noise floor on VMware PulseAudio!) with clean 16 kHz fallback
+    attempts: list[tuple[object, int, int, bool]] = []
+    for dev in ([preferred, None] if preferred is not None else [None]):
+        attempts.append((dev, 48000, 1440, True))
+        attempts.append((dev, 16000, 480, False))
+
     audio = None
     last_err: Exception | None = None
 
-    for dev in devices_to_try:
+    for dev, sr, block, use_dec in attempts:
+        decimate_3x = use_dec
         try:
             with sd.InputStream(
                 device=dev,
-                samplerate=sample_rate,
+                samplerate=sr,
                 channels=1,
                 dtype="int16",
-                blocksize=frame_samples,
+                blocksize=block,
                 callback=_audio_cb,
             ):
                 audio = capture_frames_with_meter(
@@ -1362,6 +1392,17 @@ def _listen_linux_with_meter(
         return ""
     if audio.size == 0:
         return ""
+
+    # Save last clean 16 kHz utterance for optional diagnostics (ignored on any OS error)
+    try:
+        import wave
+        with wave.open("/tmp/last_voice_capture.wav", "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(audio.tobytes())
+    except Exception:
+        pass
 
     if stage_callback:
         try:

@@ -857,6 +857,31 @@ def test_mixed_arabic_english_code_switching() -> None:
         assert r3["status"] == "executed", r3
         assert "hello youssef from os project" in notes_file.read_text(encoding="utf-8")
 
+        # Exact user-reported sentences (Egyptian + MSA Whisper output)
+        youssef_file = Path.home() / "يوسف.txt"
+        youssef_file.unlink(missing_ok=True)
+        try:
+            r_y1 = process_text_command("عاوزك تعملي file اسمه يوسف وتكتب جواه hello youssef")
+            assert r_y1["status"] == "executed", r_y1
+            assert r_y1["entities"].get("file_name") == "يوسف.txt"
+            assert "hello youssef" in youssef_file.read_text(encoding="utf-8")
+
+            r_y2 = process_text_command("عاوزك تعملي ملف وتكتب في جواه hello youssef")
+            assert r_y2["status"] == "executed", r_y2
+            assert "hello youssef" in notes_file.read_text(encoding="utf-8")
+
+            r_y3 = process_text_command("أريد أن أقوم بعمل ملف اسمى يوسف")
+            assert r_y3["status"] == "executed", r_y3
+            assert r_y3["entities"].get("file_name") == "يوسف.txt"
+        finally:
+            youssef_file.unlink(missing_ok=True)
+
+        # Verify 48kHz -> 16kHz anti-aliased decimation output size
+        import numpy as np
+        from main import _decimate_48k_to_16k_int16
+        dec = _decimate_48k_to_16k_int16(np.full(1440, 10000, dtype=np.int16))
+        assert dec.size == 480 and abs(int(dec[240]) - 10000) < 50
+
         r4 = process_text_command("اعمل folder اسمه zz_mix_folder")
         assert r4["status"] == "executed" and mix_dir.is_dir()
 
