@@ -8,16 +8,19 @@
 Pipeline:  speech -> AI parser -> security (sentence check, then intent check) -> executor -> result
 """
 import argparse
+import collections
 import glob
 import importlib.util
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+from typing import Callable, Iterable
 
 from ai.parser import parse_voice_command
 from execution.executor import execute
@@ -437,12 +440,233 @@ def is_voice_ready() -> bool:
     return _linux_sounddevice_ok() or (_find_windows_mic_python() is not None)
 
 
-def listen_once() -> str:
-    """Record one command and return the text ('' when nothing was heard)."""
-    if _linux_sounddevice_ok():
-        from speech import listen_and_transcribe
+def rms_to_meter_level(rms: float, noise_floor: float = 0.0) -> float:
+    """Convert raw audio frame RMS (0..1) into a responsive 0..1 UI meter level."""
+    effective = max(0.0, float(rms) - float(noise_floor) * 0.85)
+    if effective <= 0.0005:
+        return 0.0
+    return float(min(1.0, (effective / 0.11) ** 0.65))
 
-        return listen_and_transcribe()
+
+def _frame_rms_int16(frame) -> float:
+    import numpy as np
+
+    arr = np.asarray(frame, dtype=np.float32).reshape(-1) / 32768.0
+    return float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
+
+
+def capture_frames_with_meter(
+    frames: Iterable,
+    level_callback: Callable[[float], None] | None = None,
+    stop_event: threading.Event | None = None,
+    *,
+    frame_ms: int = 30,
+    silence_ms: int = 540,
+    no_speech_timeout: float = 5.5,
+    max_seconds: float = 7.0,
+    pre_roll_ms: int = 270,
+    calibration_ms: int = 150,
+    start_ms: int = 60,
+):
+    """Collect one spoken command from 16 kHz mono int16 frames while streaming live voice levels."""
+    import numpy as np
+
+    def _emit(val: float) -> None:
+        if level_callback is None:
+            return
+        try:
+            level_callback(max(0.0, min(1.0, float(val))))
+        except Exception:
+            pass
+
+    calib_n = max(1, calibration_ms // frame_ms)
+    start_n = max(1, start_ms // frame_ms)
+    end_n = max(1, silence_ms // frame_ms)
+    pre_n = max(start_n, pre_roll_ms // frame_ms)
+    max_frames = max(1, int(max_seconds * 1000 / frame_ms))
+    timeout_frames = max(1, int(no_speech_timeout * 1000 / frame_ms))
+    fallback_max = max(1, int(4.0 * 1000 / frame_ms))
+
+    it = iter(frames)
+    try:
+        # 1) Quick background noise calibration (150 ms)
+        calib = []
+        for _ in range(calib_n):
+            if stop_event is not None and stop_event.is_set():
+                return np.zeros(0, dtype=np.int16)
+            f = next(it, None)
+            if f is None:
+                return np.zeros(0, dtype=np.int16)
+            arr = np.asarray(f, dtype=np.int16).reshape(-1)
+            calib.append(arr)
+            _emit(rms_to_meter_level(_frame_rms_int16(arr), 0.0))
+
+        noise = float(np.median([_frame_rms_int16(f) for f in calib]))
+        thresh = max(0.006, min(noise, 0.020) * 2.15)
+
+        pre = collections.deque(calib[-pre_n:], maxlen=pre_n)
+        fallback: list = list(calib)
+        collected: list = []
+        started = False
+        loud_run = 0
+        waited = 0
+        silent_run = 0
+
+        # 2) Listen live, emit real voice loudness on every frame, stop smoothly on silence or Stop
+        for raw_frame in it:
+            if stop_event is not None and stop_event.is_set():
+                break
+            arr = np.asarray(raw_frame, dtype=np.int16).reshape(-1)
+            rms = _frame_rms_int16(arr)
+            _emit(rms_to_meter_level(rms, noise))
+
+            if len(fallback) < fallback_max:
+                fallback.append(arr)
+
+            is_loud = rms >= thresh
+            if not started:
+                waited += 1
+                pre.append(arr)
+                loud_run = loud_run + 1 if is_loud else 0
+                if loud_run >= start_n:
+                    started = True
+                    collected = list(pre)
+                elif waited >= timeout_frames:
+                    break
+            else:
+                collected.append(arr)
+                silent_run = 0 if is_loud else silent_run + 1
+                if silent_run >= end_n or len(collected) >= max_frames:
+                    break
+
+        if started and collected:
+            keep_tail = max(1, 150 // frame_ms)
+            extra = silent_run - keep_tail
+            if extra > 0 and len(collected) > extra:
+                collected = collected[:-extra]
+        elif not collected and fallback:
+            # Soft-voice fallback (e.g. VMware virtual mic with low gain)
+            raw_fb = np.concatenate(fallback)
+            fb_rms = _frame_rms_int16(raw_fb)
+            fb_peak = float(np.max(np.abs(raw_fb))) / 32768.0 if raw_fb.size else 0.0
+            if fb_rms >= max(0.003, noise * 1.40) and fb_peak >= max(0.018, noise * 3.0):
+                collected = fallback
+
+        if not collected:
+            return np.zeros(0, dtype=np.int16)
+
+        audio = np.concatenate(collected).astype(np.float32)
+        peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+        if 0.0 < peak < 14000.0:
+            gain = min(8.0, 22000.0 / peak)
+            audio = np.clip(audio * gain, -32767.0, 32767.0)
+        return audio.astype(np.int16)
+    finally:
+        _emit(0.0)
+
+
+def _pick_linux_input_device():
+    """Prefer PulseAudio ('pulse') on desktop Linux, otherwise fall back to PortAudio default."""
+    try:
+        import sounddevice as sd
+
+        for idx, dev in enumerate(sd.query_devices()):
+            if dev.get("max_input_channels", 0) > 0 and str(dev.get("name", "")).strip().lower() == "pulse":
+                return idx
+    except Exception:
+        pass
+    return None
+
+
+def _listen_linux_with_meter(
+    level_callback: Callable[[float], None] | None = None,
+    stage_callback: Callable[[str], None] | None = None,
+    stop_event: threading.Event | None = None,
+) -> str:
+    """Capture 16 kHz mono audio on Linux with live voice meter callback, then transcribe via local Whisper."""
+    import sounddevice as sd
+    from speech.stt_whisper import transcribe_audio
+
+    sample_rate = 16000
+    frame_samples = 480  # 30 ms
+    frame_queue: queue.Queue = queue.Queue()
+
+    def _audio_cb(indata, _frames, _time_info, _status) -> None:
+        frame_queue.put(indata[:, 0].copy() if indata.ndim > 1 else indata.copy())
+
+    def _frame_iter():
+        empty_ticks = 0
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                break
+            try:
+                frame = frame_queue.get(timeout=0.15)
+                empty_ticks = 0
+                yield frame
+            except queue.Empty:
+                empty_ticks += 1
+                if empty_ticks >= 30:  # 4.5s with zero audio callbacks -> abort safely
+                    break
+                continue
+
+    if stage_callback:
+        try:
+            stage_callback("listening")
+        except Exception:
+            pass
+
+    preferred = _pick_linux_input_device()
+    devices_to_try = [preferred, None] if preferred is not None else [None]
+    audio = None
+    last_err: Exception | None = None
+
+    for dev in devices_to_try:
+        try:
+            with sd.InputStream(
+                device=dev,
+                samplerate=sample_rate,
+                channels=1,
+                dtype="int16",
+                blocksize=frame_samples,
+                callback=_audio_cb,
+            ):
+                audio = capture_frames_with_meter(
+                    _frame_iter(),
+                    level_callback=level_callback,
+                    stop_event=stop_event,
+                )
+            break
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    if audio is None:
+        if last_err is not None:
+            raise last_err
+        return ""
+    if audio.size == 0:
+        return ""
+
+    if stage_callback:
+        try:
+            stage_callback("transcribing")
+        except Exception:
+            pass
+    return transcribe_audio(audio)
+
+
+def listen_once_with_meter(
+    level_callback: Callable[[float], None] | None = None,
+    stage_callback: Callable[[str], None] | None = None,
+    stop_event: threading.Event | None = None,
+) -> str:
+    """Record one command (streaming live voice amplitude to level_callback) and return text."""
+    if _linux_sounddevice_ok():
+        return _listen_linux_with_meter(
+            level_callback=level_callback,
+            stage_callback=stage_callback,
+            stop_event=stop_event,
+        )
     if _is_wsl() and importlib.util.find_spec("whisper") is not None:
         return _listen_via_wsl_host_mic()
     from speech import listen_and_transcribe
@@ -450,12 +674,30 @@ def listen_once() -> str:
     return listen_and_transcribe()
 
 
-def voice_command_for_gui() -> dict:
-    """Used by the GUI Start button: listen, then run the pipeline."""
-    text = listen_once()
+def listen_once() -> str:
+    """Record one command and return the text ('' when nothing was heard)."""
+    return listen_once_with_meter()
+
+
+def voice_command_for_gui(
+    level_callback: Callable[[float], None] | None = None,
+    stage_callback: Callable[[str], None] | None = None,
+    stop_event: threading.Event | None = None,
+) -> dict:
+    """Used by the GUI Start button: listen with live level meter, transcribe, then run the pipeline."""
+    text = listen_once_with_meter(
+        level_callback=level_callback,
+        stage_callback=stage_callback,
+        stop_event=stop_event,
+    )
     if not text:
         return {"text": "", "intent": "unknown", "confidence": 0.0, "entities": {},
                 "status": "failed", "error_message": "No speech detected"}
+    if stage_callback:
+        try:
+            stage_callback("processing")
+        except Exception:
+            pass
     return process_text_command(text)
 
 

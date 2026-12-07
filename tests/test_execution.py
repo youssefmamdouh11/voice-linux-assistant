@@ -531,3 +531,46 @@ def test_conversational_natural_speech_and_security() -> None:
     assert v_blk == "blocked" and blocked["status"] == "blocked_security"
     unk, v_unk = check_command("play music on spotify")
     assert v_unk == "failed" and unk["intent"] == "unknown"
+
+
+def test_live_voice_meter_scaling_and_capture_callback() -> None:
+    """Verify live microphone meter rises with louder voice, drops on silence, and honors stop_event."""
+    import threading
+    import numpy as np
+    from main import capture_frames_with_meter, rms_to_meter_level
+
+    # 1. Monotonic scaling: silent < soft < normal < loud
+    lvl_silent = rms_to_meter_level(0.002, noise_floor=0.002)
+    lvl_soft = rms_to_meter_level(0.020, noise_floor=0.002)
+    lvl_normal = rms_to_meter_level(0.055, noise_floor=0.002)
+    lvl_loud = rms_to_meter_level(0.110, noise_floor=0.002)
+    assert lvl_silent == 0.0
+    assert 0.0 < lvl_soft < lvl_normal < lvl_loud <= 1.0
+
+    # 2. Synthetic stream: quiet -> soft -> loud -> silence
+    sr, frame_n = 16000, 480  # 30 ms
+    t = np.arange(frame_n) / sr
+    rng = np.random.default_rng(7)
+    quiet = lambda: (rng.normal(0, 0.002, frame_n) * 32768).astype(np.int16)
+    tone = lambda amp: (amp * np.sin(2 * np.pi * 240 * t) * 32768).astype(np.int16)
+
+    frames = (
+        [quiet() for _ in range(8)]
+        + [tone(0.03) for _ in range(10)]
+        + [tone(0.18) for _ in range(12)]
+        + [quiet() for _ in range(30)]
+    )
+    levels: list[float] = []
+    audio = capture_frames_with_meter(frames, level_callback=levels.append)
+
+    assert audio.size > frame_n * 15
+    assert levels[-1] == 0.0  # resets cleanly when finished
+    soft_avg = sum(levels[8:18]) / 10.0
+    loud_avg = sum(levels[18:30]) / 12.0
+    assert loud_avg > soft_avg > 0.1
+
+    # 3. Early cancel via stop_event stops immediately without hanging
+    stop_ev = threading.Event()
+    stop_ev.set()
+    empty = capture_frames_with_meter([quiet() for _ in range(50)], stop_event=stop_ev)
+    assert empty.size == 0

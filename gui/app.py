@@ -1,25 +1,23 @@
 """
-Signature Desktop GUI — Voice-Controlled Linux System (Linux Helwan).
+Clean Desktop GUI — Voice-Controlled Linux System (Linux Helwan).
 
 Owners: Execution & GUI Team (Youssef Mamdouh & Zeyad Ibrahim)
 
-Visual Design:
-- Strictly preserves the clean single-column team wireframe flow
+Design Goals:
+- Simple, intuitive single-column flow matching the team wireframe
   (docs/gui_wireframe.drawio.png):
-      Voice Linux Assistant -> Start -> Text -> Intent -> Result
-- Dark Theme ("Liquid Sapphire Glass"): custom QPainter-rendered translucent sapphire
-  glass panels with luminous specular rim light flares on a deep midnight canvas.
-- Light Theme ("Neumorphic Pearl & Violet"): floating pure-white cards with soft
-  multi-layer drop shadows, vibrant magenta-to-violet gradients, rounded pill toggles,
-  and a live 4-bar equalizer visualizer.
-- Built with PyQt5 (approved in the project spec: "Tkinter or PyQt5").
-- Headless-import safe for automated pytest runs; auto-selects Wayland under WSLg.
+      Voice Linux Assistant -> Start Listening -> Text -> Intent -> Result
+- Real live voice-reactive equalizer visualizer: bars rise and fall directly with
+  the user's actual microphone loudness (no fake animation).
+- Clean, comfortable Dark Mode and Light Mode toggle.
+- Built with PyQt5; headless-import safe for automated pytest runs.
 """
 from __future__ import annotations
 
+import collections
 from datetime import datetime
+import inspect
 import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -44,15 +42,15 @@ POWER_INTENTS: frozenset[str] = frozenset({"shutdown", "reboot", "lock_screen", 
 
 FRIENDLY_ERRORS: dict[str, str] = {
     "Command not recognized":
-        "Sorry, I did not understand that command. Try saying it naturally, e.g. 'open firefox' or 'I want to browse the web'.",
+        "Sorry, I did not understand that command. Try 'open firefox', 'check disk space', or 'what time is it'.",
     "Command not recognized or unsupported intent.":
         "Sorry, I did not understand that command. Please try again.",
     "No speech detected":
-        "No speech detected. Click Start Listening and speak clearly, or type below.",
+        "No speech detected. Click Start Listening and speak clearly, or type a command below.",
     "Blocked by OS security":
         "This command was blocked by the OS Security Validator.",
     "Application is not in the allowed app list.":
-        "This application is blocked by the 6-app security whitelist (Chrome is blocked by policy; try Firefox).",
+        "This application is not in the allowed 6-app whitelist (try firefox, gedit, terminal, nautilus, calculator, or vlc).",
     "Application not found":
         "The requested application could not be found on this system.",
 }
@@ -79,13 +77,83 @@ DEMO_SCENARIOS: list[dict[str, Any]] = [
 
 STATUS_LABELS: dict[str, str] = {
     "ready": "Ready",
-    "listening": "Listening...",
-    "pending": "Processing...",
+    "listening": "Listening",
+    "transcribing": "Transcribing",
+    "pending": "Processing",
     "executed": "Executed",
     "blocked_security": "Blocked",
     "needs_confirmation": "Confirmation",
     "failed": "Failed",
     "cancelled": "Cancelled",
+}
+
+THEMES: dict[str, dict[str, str]] = {
+    "dark": {
+        "bg": "#0f1117",
+        "card": "#181b23",
+        "border": "#262b36",
+        "input_bg": "#12151c",
+        "input_border": "#2e3442",
+        "text": "#f3f4f6",
+        "muted": "#9ca3af",
+        "subtle": "#6b7280",
+        "accent": "#3b82f6",
+        "accent_hover": "#2563eb",
+        "stop": "#ef4444",
+        "stop_hover": "#dc2626",
+        "btn_bg": "#1e222d",
+        "btn_hover": "#282d3b",
+        "btn_border": "#303645",
+        "pill_bg": "#1e293b",
+        "pill_fg": "#93c5fd",
+        "pill_border": "#334155",
+        "bar_track": "#262b36",
+        "meter_idle": "#2d3340",
+        "meter_mid": "#3b82f6",
+        "meter_high": "#22c55e",
+        "status_ready": "#60a5fa",
+        "status_listening": "#22c55e",
+        "status_transcribing": "#a78bfa",
+        "status_pending": "#a78bfa",
+        "status_executed": "#22c55e",
+        "status_blocked_security": "#f59e0b",
+        "status_needs_confirmation": "#eab308",
+        "status_failed": "#f87171",
+        "status_cancelled": "#9ca3af",
+    },
+    "light": {
+        "bg": "#f5f6f8",
+        "card": "#ffffff",
+        "border": "#e2e5ec",
+        "input_bg": "#ffffff",
+        "input_border": "#d1d5db",
+        "text": "#111827",
+        "muted": "#6b7280",
+        "subtle": "#9ca3af",
+        "accent": "#2563eb",
+        "accent_hover": "#1d4ed8",
+        "stop": "#dc2626",
+        "stop_hover": "#b91c1c",
+        "btn_bg": "#ffffff",
+        "btn_hover": "#f3f4f6",
+        "btn_border": "#d1d5db",
+        "pill_bg": "#eff6ff",
+        "pill_fg": "#1d4ed8",
+        "pill_border": "#bfdbfe",
+        "bar_track": "#e5e7eb",
+        "meter_idle": "#d1d5db",
+        "meter_mid": "#2563eb",
+        "meter_high": "#16a34a",
+        "status_ready": "#2563eb",
+        "status_listening": "#16a34a",
+        "status_transcribing": "#7c3aed",
+        "status_pending": "#7c3aed",
+        "status_executed": "#16a34a",
+        "status_blocked_security": "#d97706",
+        "status_needs_confirmation": "#ca8a04",
+        "status_failed": "#dc2626",
+        "status_cancelled": "#6b7280",
+    },
 }
 
 
@@ -144,8 +212,8 @@ def build_confirmed_command(data: dict[str, Any], safe_power_mode: bool = True) 
         entities = dict(confirmed_cmd.get("entities") or {})
         entities["output"] = (
             f"[Safe Power Mode] Confirmed '{intent}' safely.\n"
-            "Execution simulated to protect your active demo session.\n"
-            "Toggle 'Safe Power' off below to invoke the real system command."
+            "Execution simulated to protect your active session.\n"
+            "Turn off 'Safe Power' below to run the real system command."
         )
         return (
             {
@@ -218,8 +286,31 @@ def _default_text_pipeline(raw_text: str) -> dict[str, Any]:
         }
 
 
+def _invoke_start_handler(
+    handler: Callable[..., dict[str, Any]],
+    level_callback: Callable[[float], None],
+    stage_callback: Callable[[str], None],
+    stop_event: threading.Event,
+) -> dict[str, Any]:
+    """Call start_handler passing live callbacks only when supported by its signature."""
+    try:
+        sig = inspect.signature(handler)
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs: dict[str, Any] = {}
+        if has_var_kw or "level_callback" in params:
+            kwargs["level_callback"] = level_callback
+        if has_var_kw or "stage_callback" in params:
+            kwargs["stage_callback"] = stage_callback
+        if has_var_kw or "stop_event" in params:
+            kwargs["stop_event"] = stop_event
+        return handler(**kwargs)
+    except (ValueError, TypeError):
+        return handler()
+
+
 # ---------------------------------------------------------------------------
-# Custom-Painted Liquid Sapphire Glass & Pearl Neumorphic PyQt5 UI
+# Clean PyQt5 Desktop Application
 # ---------------------------------------------------------------------------
 
 def _configure_qt_platform() -> None:
@@ -230,22 +321,12 @@ def _configure_qt_platform() -> None:
 
 
 def _build_qt_classes():
-    from PyQt5.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
-    from PyQt5.QtGui import (
-        QBrush,
-        QColor,
-        QCursor,
-        QLinearGradient,
-        QPainter,
-        QPainterPath,
-        QPen,
-        QRadialGradient,
-    )
+    from PyQt5.QtCore import QObject, QRectF, Qt, QTimer, pyqtSignal
+    from PyQt5.QtGui import QColor, QCursor, QPainter
     from PyQt5.QtWidgets import (
         QApplication,
         QDialog,
         QFrame,
-        QGraphicsDropShadowEffect,
         QHBoxLayout,
         QLabel,
         QLineEdit,
@@ -258,321 +339,165 @@ def _build_qt_classes():
         QWidget,
     )
 
-    STATUS_ACCENTS: dict[str, tuple[str, str]] = {
-        # state -> (dark_mode_color, light_mode_color)
-        "ready": ("#60a5fa", "#8b5cf6"),
-        "listening": ("#38bdf8", "#ec4899"),
-        "pending": ("#818cf8", "#7c3aed"),
-        "executed": ("#34d399", "#10b981"),
-        "blocked_security": ("#fbbf24", "#ea580c"),
-        "needs_confirmation": ("#facc15", "#d97706"),
-        "failed": ("#fb7185", "#e11d48"),
-        "cancelled": ("#94a3b8", "#64748b"),
-    }
+    class VoiceLevelWidget(QWidget):
+        """
+        Real voice-reactive bar visualizer.
 
-    class CanvasBackground(QWidget):
-        """Paints the deep Liquid Sapphire ambient glow (dark) or soft pearl canvas (light)."""
+        Displays 21 symmetric vertical bars driven strictly by real microphone RMS
+        samples rippling outward from the center:
+        - Speak louder -> bars rise high
+        - Speak softer -> bars rise gently
+        - Silent / Idle -> bars settle flat at the baseline (zero fake motion)
+        """
+
+        BAR_COUNT = 21  # odd count so center bar is index 10
 
         def __init__(self, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.dark_mode = True
+            self.setFixedHeight(54)
+            self._half = (self.BAR_COUNT // 2) + 1  # 11 samples mirrored symmetrically
+            self._history: collections.deque[float] = collections.deque([0.0] * self._half, maxlen=self._half)
+            self._displayed: list[float] = [0.0] * self.BAR_COUNT
+            self._listening = False
+            self._theme = THEMES["dark"]
 
-        def paintEvent(self, _event: Any) -> None:
-            p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            w, h = self.width(), self.height()
-
-            if self.dark_mode:
-                base = QLinearGradient(0, 0, w, h)
-                base.setColorAt(0.0, QColor("#020612"))
-                base.setColorAt(0.48, QColor("#07132e"))
-                base.setColorAt(1.0, QColor("#030817"))
-                p.fillRect(0, 0, w, h, QBrush(base))
-
-                # Ambient glowing sapphire orbs in the background depth
-                for cx, cy, r, col in (
-                    (w * 0.18, h * 0.14, w * 0.50, QColor(37, 99, 235, 58)),
-                    (w * 0.88, h * 0.42, w * 0.46, QColor(56, 189, 248, 40)),
-                    (w * 0.25, h * 0.85, w * 0.48, QColor(99, 102, 241, 44)),
-                ):
-                    rg = QRadialGradient(QPointF(cx, cy), r)
-                    rg.setColorAt(0.0, col)
-                    rg.setColorAt(1.0, QColor(0, 0, 0, 0))
-                    p.setBrush(QBrush(rg))
-                    p.setPen(Qt.NoPen)
-                    p.drawEllipse(QPointF(cx, cy), r, r)
-            else:
-                base = QLinearGradient(0, 0, w, h)
-                base.setColorAt(0.0, QColor("#f2f3f8"))
-                base.setColorAt(0.55, QColor("#eceef5"))
-                base.setColorAt(1.0, QColor("#f4effa"))
-                p.fillRect(0, 0, w, h, QBrush(base))
-
-                # Soft pastel lavender ambient tint
-                rg = QRadialGradient(QPointF(w * 0.82, h * 0.15), w * 0.55)
-                rg.setColorAt(0.0, QColor(236, 72, 153, 24))
-                rg.setColorAt(0.5, QColor(139, 92, 246, 18))
-                rg.setColorAt(1.0, QColor(0, 0, 0, 0))
-                p.setBrush(QBrush(rg))
-                p.setPen(Qt.NoPen)
-                p.drawEllipse(QPointF(w * 0.82, h * 0.15), w * 0.55, w * 0.55)
-
-    class LiquidCard(QWidget):
-        """
-        Signature card widget:
-        - Dark mode: Liquid Sapphire Glass with glowing specular rim flares (Image 3).
-        - Light mode: Floating Soft-Neumorphic pure white card with smooth drop shadow (Images 1 & 4).
-        """
-
-        def __init__(self, radius: int = 20, flare_pos: str = "top", parent: QWidget | None = None) -> None:
-            super().__init__(parent)
-            self._radius = radius
-            self._flare_pos = flare_pos
-            self.dark_mode = True
-            self.accent_hex = "#38bdf8"
-
-            self._shadow = QGraphicsDropShadowEffect(self)
-            self._shadow.setBlurRadius(26)
-            self._shadow.setOffset(0, 8)
-            self._shadow.setColor(QColor(0, 0, 0, 95))
-            self.setGraphicsEffect(self._shadow)
-
-        def set_theme(self, dark: bool, accent_hex: str | None = None) -> None:
-            self.dark_mode = dark
-            if accent_hex:
-                self.accent_hex = accent_hex
-            if dark:
-                self._shadow.setBlurRadius(28)
-                self._shadow.setOffset(0, 8)
-                self._shadow.setColor(QColor(2, 8, 28, 145))
-            else:
-                self._shadow.setBlurRadius(30)
-                self._shadow.setOffset(0, 10)
-                self._shadow.setColor(QColor(115, 118, 160, 48))
-            self.update()
-
-        def paintEvent(self, _event: Any) -> None:
-            p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-            path = QPainterPath()
-            path.addRoundedRect(rect, self._radius, self._radius)
-
-            if self.dark_mode:
-                # Frosted sapphire translucent glass body
-                fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-                fill.setColorAt(0.0, QColor(42, 82, 152, 62))
-                fill.setColorAt(0.45, QColor(12, 24, 54, 150))
-                fill.setColorAt(1.0, QColor(36, 74, 142, 74))
-                p.fillPath(path, QBrush(fill))
-
-                # Subtle inner soft radial blue reflection
-                inner = QRadialGradient(
-                    QPointF(rect.width() * 0.22, rect.height() * 0.15),
-                    max(rect.width(), rect.height()) * 0.65,
-                )
-                inner.setColorAt(0.0, QColor(125, 211, 252, 26))
-                inner.setColorAt(1.0, QColor(15, 23, 42, 0))
-                p.fillPath(path, QBrush(inner))
-
-                # Crystal rim stroke
-                rim_grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
-                rim_grad.setColorAt(0.0, QColor(191, 219, 254, 155))
-                rim_grad.setColorAt(0.35, QColor(96, 165, 250, 72))
-                rim_grad.setColorAt(0.70, QColor(56, 189, 248, 52))
-                rim_grad.setColorAt(1.0, QColor(186, 230, 253, 145))
-                p.setPen(QPen(QBrush(rim_grad), 1.3))
-                p.drawPath(path)
-
-                # Signature photorealistic rim light flares hugging the border (Image 3!)
-                p.save()
-                p.setClipPath(path)
-                fx1 = rect.left() + rect.width() * (0.30 if self._flare_pos == "top" else 0.72)
-                self._draw_flare(p, fx1, rect.top() + 1.0, 56.0, QColor(self.accent_hex))
-
-                fx2 = rect.left() + rect.width() * (0.74 if self._flare_pos == "top" else 0.26)
-                self._draw_flare(p, fx2, rect.bottom() - 1.0, 48.0, QColor("#60a5fa"))
-                p.restore()
-            else:
-                # Soft floating pure-white card (Images 1 & 4)
-                fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-                fill.setColorAt(0.0, QColor("#ffffff"))
-                fill.setColorAt(1.0, QColor("#fafbfe"))
-                p.fillPath(path, QBrush(fill))
-                p.setPen(QPen(QColor(255, 255, 255, 220), 1.2))
-                p.drawPath(path)
-
-        @staticmethod
-        def _draw_flare(p: QPainter, x: float, y: float, radius: float, tint: QColor) -> None:
-            # 1. Soft seamless ambient halo (true circle so alpha reaches 0 before edge!)
-            halo = QRadialGradient(QPointF(x, y), radius)
-            c_mid = QColor(tint)
-            c_mid.setAlpha(75)
-            halo.setColorAt(0.0, QColor(224, 242, 254, 155))
-            halo.setColorAt(0.32, c_mid)
-            halo.setColorAt(1.0, QColor(tint.red(), tint.green(), tint.blue(), 0))
-            p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(halo))
-            p.drawEllipse(QPointF(x, y), radius, radius)
-
-            # 2. Razor-sharp luminous specular glint hugging the curved rim
-            line_grad = QLinearGradient(x - radius * 0.9, y, x + radius * 0.9, y)
-            line_grad.setColorAt(0.0, QColor(tint.red(), tint.green(), tint.blue(), 0))
-            line_grad.setColorAt(0.30, QColor(tint.red(), tint.green(), tint.blue(), 190))
-            line_grad.setColorAt(0.50, QColor(255, 255, 255, 255))
-            line_grad.setColorAt(0.70, QColor(tint.red(), tint.green(), tint.blue(), 190))
-            line_grad.setColorAt(1.0, QColor(tint.red(), tint.green(), tint.blue(), 0))
-            pen = QPen(QBrush(line_grad), 2.8)
-            pen.setCapStyle(Qt.RoundCap)
-            p.setPen(pen)
-            p.drawLine(QPointF(x - radius * 0.9, y), QPointF(x + radius * 0.9, y))
-
-    class EqualizerPill(QWidget):
-        """
-        Animated 4-bar Equalizer pill widget inspired directly by Image 4's glowing
-        violet equalizer card — smoothly dances when listening, calm pulse when idle.
-        """
-
-        clicked = pyqtSignal()
-
-        def __init__(self, parent: QWidget | None = None) -> None:
-            super().__init__(parent)
-            self.setFixedSize(88, 52)
-            self.setCursor(QCursor(Qt.PointingHandCursor))
-            self.dark_mode = True
-            self._active = False
-            self._phase = 0.0
-
-            self._shadow = QGraphicsDropShadowEffect(self)
-            self._shadow.setBlurRadius(20)
-            self._shadow.setOffset(0, 6)
-            self._shadow.setColor(QColor(124, 58, 237, 85))
-            self.setGraphicsEffect(self._shadow)
+            # Gentle natural bell curve so center peaks tallest and outer edges taper cleanly
+            center = self.BAR_COUNT // 2
+            self._weights = [
+                max(0.28, 1.0 - 0.65 * (abs(i - center) / float(center)) ** 1.4)
+                for i in range(self.BAR_COUNT)
+            ]
 
             self._timer = QTimer(self)
-            self._timer.timeout.connect(self._tick)
-            self._timer.start(35)
+            self._timer.timeout.connect(self._smooth_step)
+            self._timer.start(28)
 
-        def set_state(self, active: bool, dark: bool) -> None:
-            self._active = active
-            self.dark_mode = dark
-            self._shadow.setColor(QColor(56, 189, 248, 105) if dark else QColor(139, 92, 246, 95))
+        def set_theme(self, theme: dict[str, str]) -> None:
+            self._theme = theme
             self.update()
 
-        def _tick(self) -> None:
-            self._phase = (self._phase + (0.28 if self._active else 0.06)) % (math.tau * 8)
+        def set_listening(self, active: bool) -> None:
+            self._listening = active
+            if not active:
+                for _ in range(self._half):
+                    self._history.appendleft(0.0)
             self.update()
 
-        def mousePressEvent(self, event: Any) -> None:
-            if event.button() == Qt.LeftButton:
-                self.clicked.emit()
-            super().mousePressEvent(event)
+        def set_level(self, level: float) -> None:
+            """Push a real microphone amplitude sample (0.0..1.0) into the center."""
+            clamped = max(0.0, min(1.0, float(level)))
+            self._history.appendleft(clamped)
+
+        def current_peak(self) -> float:
+            return max(self._displayed) if self._displayed else 0.0
+
+        def _smooth_step(self) -> None:
+            center = self.BAR_COUNT // 2
+            changed = False
+            for i in range(self.BAR_COUNT):
+                dist = abs(i - center)
+                raw = self._history[dist] if self._listening else 0.0
+                target = raw * self._weights[i]
+                cur = self._displayed[i]
+                # Snappy attack when voice gets louder, smooth natural decay when voice softens
+                alpha = 0.58 if target > cur else 0.26
+                nxt = cur + (target - cur) * alpha
+                if nxt < 0.004:
+                    nxt = 0.0
+                if abs(nxt - cur) > 0.001:
+                    changed = True
+                self._displayed[i] = nxt
+            if changed:
+                self.update()
 
         def paintEvent(self, _event: Any) -> None:
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing, True)
-            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-            path = QPainterPath()
-            path.addRoundedRect(rect, 18.0, 18.0)
-
-            grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
-            if self.dark_mode:
-                if self._active:
-                    grad.setColorAt(0.0, QColor("#06b6d4"))
-                    grad.setColorAt(1.0, QColor("#6366f1"))
-                else:
-                    grad.setColorAt(0.0, QColor("#1d4ed8"))
-                    grad.setColorAt(1.0, QColor("#0ea5e9"))
-            else:
-                grad.setColorAt(0.0, QColor("#ec4899"))
-                grad.setColorAt(0.55, QColor("#a855f7"))
-                grad.setColorAt(1.0, QColor("#6d28d9"))
-
-            p.fillPath(path, QBrush(grad))
-            p.setPen(QPen(QColor(255, 255, 255, 95), 1.0))
-            p.drawPath(path)
-
-            # 4 crisp white equalizer sliders (exact Image 4 motif!)
-            track_h = rect.height() - 20.0
-            bar_w = 6.0
-            spacing = 12.0
-            start_x = (self.width() - (4 * bar_w + 3 * spacing)) / 2.0
-            base_y = 10.0
-
             p.setPen(Qt.NoPen)
-            for i in range(4):
-                x = start_x + i * (bar_w + spacing)
-                # Subtle track
-                p.setBrush(QColor(255, 255, 255, 65))
-                p.drawRoundedRect(QRectF(x, base_y, bar_w, track_h), 3.0, 3.0)
 
-                # Animated bright white bar fill
-                if self._active:
-                    frac = 0.25 + 0.72 * (0.5 + 0.5 * math.sin(self._phase + i * 1.15))
+            w = float(self.width())
+            h = float(self.height())
+            bar_w = 5.0
+            gap = 7.0
+            total_w = self.BAR_COUNT * bar_w + (self.BAR_COUNT - 1) * gap
+            start_x = (w - total_w) / 2.0
+            min_h = 5.0
+            max_h = max(min_h, h - 8.0)
+            mid_y = h / 2.0
+
+            idle_col = QColor(self._theme["meter_idle"])
+            mid_col = QColor(self._theme["meter_mid"])
+            high_col = QColor(self._theme["meter_high"])
+
+            for i, lvl in enumerate(self._displayed):
+                x = start_x + i * (bar_w + gap)
+                bh = min_h + (max_h - min_h) * lvl
+                y = mid_y - (bh / 2.0)
+
+                if not self._listening or lvl <= 0.02:
+                    color = idle_col
+                elif lvl < 0.65:
+                    color = mid_col
                 else:
-                    static_levels = (0.48, 0.76, 0.36, 0.68)
-                    frac = static_levels[i] + 0.08 * math.sin(self._phase + i * 0.9)
-                fh = max(6.0, track_h * frac)
-                p.setBrush(QColor("#ffffff"))
-                p.drawRoundedRect(QRectF(x, base_y + (track_h - fh), bar_w, fh), 3.0, 3.0)
+                    # Smoothly blend from blue -> green on loud voice peaks
+                    t = min(1.0, (lvl - 0.65) / 0.35)
+                    color = QColor(
+                        int(mid_col.red() + (high_col.red() - mid_col.red()) * t),
+                        int(mid_col.green() + (high_col.green() - mid_col.green()) * t),
+                        int(mid_col.blue() + (high_col.blue() - mid_col.blue()) * t),
+                    )
+                p.setBrush(color)
+                p.drawRoundedRect(QRectF(x, y, bar_w, bh), bar_w / 2.0, bar_w / 2.0)
 
-    class PillProgressBar(QWidget):
-        """Image-1 inspired smooth rounded pill gradient progress meter."""
+    class ConfidenceBar(QWidget):
+        """Simple slim progress bar for AI intent confidence."""
 
         def __init__(self, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.setFixedHeight(10)
+            self.setFixedHeight(6)
             self._value = 0.0
-            self.dark_mode = True
+            self._theme = THEMES["dark"]
 
         def set_value(self, fraction: float) -> None:
             self._value = max(0.0, min(1.0, float(fraction)))
             self.update()
 
-        def set_dark(self, dark: bool) -> None:
-            self.dark_mode = dark
+        def set_theme(self, theme: dict[str, str]) -> None:
+            self._theme = theme
             self.update()
 
         def paintEvent(self, _event: Any) -> None:
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing, True)
-            rect = QRectF(0.0, 0.0, self.width(), self.height())
+            p.setPen(Qt.NoPen)
+            rect = QRectF(0.0, 0.0, float(self.width()), float(self.height()))
             r = rect.height() / 2.0
 
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(148, 163, 184, 48) if self.dark_mode else QColor(226, 222, 245))
+            p.setBrush(QColor(self._theme["bar_track"]))
             p.drawRoundedRect(rect, r, r)
 
             if self._value > 0.01:
                 fill_w = max(rect.height(), rect.width() * self._value)
-                grad = QLinearGradient(0, 0, fill_w, 0)
-                if self.dark_mode:
-                    grad.setColorAt(0.0, QColor("#38bdf8"))
-                    grad.setColorAt(1.0, QColor("#6366f1"))
-                else:
-                    grad.setColorAt(0.0, QColor("#ec4899"))
-                    grad.setColorAt(0.55, QColor("#a855f7"))
-                    grad.setColorAt(1.0, QColor("#6d28d9"))
-                p.setBrush(QBrush(grad))
+                p.setBrush(QColor(self._theme["accent"]))
                 p.drawRoundedRect(QRectF(0.0, 0.0, fill_w, rect.height()), r, r)
 
-    class TogglePill(QWidget):
-        """Image-1 inspired tactile pink-violet / cyan-sapphire pill toggle switch."""
+    class SimpleSwitch(QWidget):
+        """Clean minimal toggle switch for Safe Power Mode."""
 
         toggled = pyqtSignal(bool)
 
         def __init__(self, checked: bool = True, parent: QWidget | None = None) -> None:
             super().__init__(parent)
-            self.setFixedSize(44, 24)
+            self.setFixedSize(40, 22)
             self.setCursor(QCursor(Qt.PointingHandCursor))
             self._checked = checked
-            self.dark_mode = True
+            self._theme = THEMES["dark"]
 
         def is_checked(self) -> bool:
             return self._checked
 
-        def set_dark(self, dark: bool) -> None:
-            self.dark_mode = dark
+        def set_theme(self, theme: dict[str, str]) -> None:
+            self._theme = theme
             self.update()
 
         def mousePressEvent(self, event: Any) -> None:
@@ -585,21 +510,11 @@ def _build_qt_classes():
         def paintEvent(self, _event: Any) -> None:
             p = QPainter(self)
             p.setRenderHint(QPainter.Antialiasing, True)
-            rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+            p.setPen(Qt.NoPen)
+            rect = QRectF(0.0, 0.0, float(self.width()), float(self.height()))
             r = rect.height() / 2.0
 
-            if self._checked:
-                grad = QLinearGradient(0, 0, self.width(), 0)
-                if self.dark_mode:
-                    grad.setColorAt(0.0, QColor("#0ea5e9"))
-                    grad.setColorAt(1.0, QColor("#6366f1"))
-                else:
-                    grad.setColorAt(0.0, QColor("#ec4899"))
-                    grad.setColorAt(1.0, QColor("#7c3aed"))
-                p.setBrush(QBrush(grad))
-            else:
-                p.setBrush(QColor(51, 65, 85, 160) if self.dark_mode else QColor("#cbd5e1"))
-            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(self._theme["accent"]) if self._checked else QColor(self._theme["bar_track"]))
             p.drawRoundedRect(rect, r, r)
 
             knob_d = self.height() - 6.0
@@ -609,51 +524,46 @@ def _build_qt_classes():
 
     class _Signals(QObject):
         result_ready = pyqtSignal(dict, bool)
+        voice_level = pyqtSignal(float)
+        voice_stage = pyqtSignal(str)
 
     class ConfirmDialog(QDialog):
-        """Matching Liquid Glass / Pearl Neumorphic confirmation dialog."""
+        """Simple confirmation modal for high-risk actions."""
 
-        def __init__(self, parent: QWidget, data: dict[str, Any], safe_power_mode: bool, dark: bool = True) -> None:
+        def __init__(self, parent: QWidget, data: dict[str, Any], safe_power_mode: bool, theme: dict[str, str]) -> None:
             super().__init__(parent)
             self.setWindowTitle("Confirmation Required")
             self.setModal(True)
-            self.setFixedWidth(440)
-
-            bg = "#07142e" if dark else "#ffffff"
-            fg = "#f8fafc" if dark else "#1e1b4b"
-            sub = "#94a3b8" if dark else "#64748b"
-            bdr = "#38bdf8" if dark else "#a855f7"
+            self.setFixedWidth(420)
             self.setStyleSheet(
-                f"QDialog {{ background: {bg}; border: 1.5px solid {bdr}; border-radius: 20px; }}"
-                f"QLabel {{ color: {fg}; background: transparent; }}"
+                f"QDialog {{ background: {theme['card']}; color: {theme['text']}; }}"
+                f"QLabel {{ color: {theme['text']}; background: transparent; }}"
             )
 
             vl = QVBoxLayout(self)
-            vl.setContentsMargins(24, 20, 24, 22)
+            vl.setContentsMargins(22, 20, 22, 20)
             vl.setSpacing(10)
 
             badge = QLabel("CONFIRMATION REQUIRED")
             badge.setStyleSheet(
-                "background: rgba(250, 204, 21, 0.16); color: #f59e0b; border-radius: 10px; "
-                "padding: 4px 10px; font-size: 8pt; font-weight: 800; letter-spacing: 0.7px;"
+                f"color: {theme['status_needs_confirmation']}; font-size: 8.5pt; font-weight: 800; letter-spacing: 0.6px;"
             )
-            badge.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             vl.addWidget(badge)
 
             cmd = QLabel(f'"{data.get("text") or "-"}"')
             cmd.setWordWrap(True)
-            cmd.setStyleSheet("font-size: 13.5pt; font-weight: 700; margin-top: 2px;")
+            cmd.setStyleSheet("font-size: 13pt; font-weight: 700;")
             vl.addWidget(cmd)
 
             intent = str(data.get("intent") or "unknown")
             note_txt = (
-                "Safe Power Mode is ON — confirming tests this safely without powering off your PC."
+                "Safe Power Mode is ON — confirming will simulate this safely without powering off your system."
                 if (safe_power_mode and intent in POWER_INTENTS)
-                else f"Confirm executing high-risk intent '{intent}'?"
+                else f"Are you sure you want to execute '{intent}'?"
             )
             note = QLabel(note_txt)
             note.setWordWrap(True)
-            note.setStyleSheet(f"color: {sub}; font-size: 9pt; padding-bottom: 6px;")
+            note.setStyleSheet(f"color: {theme['muted']}; font-size: 9.2pt; padding-bottom: 6px;")
             vl.addWidget(note)
 
             row = QHBoxLayout()
@@ -662,58 +572,59 @@ def _build_qt_classes():
             cancel_btn = QPushButton("Cancel")
             cancel_btn.setCursor(QCursor(Qt.PointingHandCursor))
             cancel_btn.setStyleSheet(
-                "QPushButton { background: rgba(244, 63, 94, 0.14); color: #f43f5e; border: 1px solid #f43f5e; "
-                "border-radius: 17px; padding: 8px 18px; font-weight: 700; }"
-                "QPushButton:hover { background: #f43f5e; color: #ffffff; }"
+                f"QPushButton {{ background: {theme['btn_bg']}; color: {theme['text']}; "
+                f"border: 1px solid {theme['btn_border']}; border-radius: 8px; padding: 7px 16px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {theme['btn_hover']}; }}"
             )
             cancel_btn.clicked.connect(self.reject)
             row.addWidget(cancel_btn)
 
-            ok_grad = (
-                "qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #06b6d4, stop:1 #3b82f6)"
-                if dark
-                else "qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ec4899, stop:1 #7c3aed)"
-            )
             ok_btn = QPushButton("Confirm")
             ok_btn.setCursor(QCursor(Qt.PointingHandCursor))
             ok_btn.setStyleSheet(
-                f"QPushButton {{ background: {ok_grad}; color: #ffffff; border: none; "
-                "border-radius: 17px; padding: 8px 22px; font-weight: 700; }"
+                f"QPushButton {{ background: {theme['accent']}; color: #ffffff; border: none; "
+                f"border-radius: 8px; padding: 7px 18px; font-weight: 700; }}"
+                f"QPushButton:hover {{ background: {theme['accent_hover']}; }}"
             )
             ok_btn.clicked.connect(self.accept)
             row.addWidget(ok_btn)
             vl.addLayout(row)
 
     class HistoryDialog(QDialog):
-        """Clean history drawer dialog matching active Dark Glass / Pearl Light theme."""
+        """Simple command history list dialog."""
 
         def __init__(self, parent: "VoiceAssistantWindow") -> None:
             super().__init__(parent)
+            t = THEMES[parent.theme_name]
             self.setWindowTitle("Command History")
-            self.resize(470, 500)
-            dark = parent.theme_name == "dark"
-            bg = "#050d21" if dark else "#f2f3f8"
-            card = "#0c1c3d" if dark else "#ffffff"
-            fg = "#f8fafc" if dark else "#1e1b4b"
-            sub = "#94a3b8" if dark else "#64748b"
-            bdr = "rgba(147, 197, 253, 0.25)" if dark else "#e2e8f0"
-            self.setStyleSheet(f"QDialog {{ background: {bg}; color: {fg}; }} QLabel {{ background: transparent; }}")
+            self.resize(450, 480)
+            self.setStyleSheet(
+                f"QDialog {{ background: {t['bg']}; color: {t['text']}; }}"
+                "QLabel { background: transparent; }"
+            )
 
             vl = QVBoxLayout(self)
             vl.setContentsMargins(18, 16, 18, 16)
             vl.setSpacing(10)
 
             top = QHBoxLayout()
-            hdr = QLabel(f"Command History ({len(parent.history)})")
-            hdr.setStyleSheet(f"color: {fg}; font-size: 11.5pt; font-weight: 700;")
+            hdr = QLabel(f"History ({len(parent.history)})")
+            hdr.setStyleSheet(f"color: {t['text']}; font-size: 11.5pt; font-weight: 700;")
             top.addWidget(hdr)
             top.addStretch()
 
-            for txt, fn in (("Export JSON", lambda: (parent.export_history(), self.accept())),
-                            ("Clear", lambda: (parent.clear_history(), self.accept()))):
-                b = QPushButton(txt)
+            btn_qss = (
+                f"QPushButton {{ background: {t['btn_bg']}; color: {t['text']}; "
+                f"border: 1px solid {t['btn_border']}; border-radius: 8px; padding: 5px 12px; font-size: 8.5pt; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {t['btn_hover']}; }}"
+            )
+            for label, fn in (
+                ("Export JSON", lambda: (parent.export_history(), self.accept())),
+                ("Clear", lambda: (parent.clear_history(), self.accept())),
+            ):
+                b = QPushButton(label)
                 b.setCursor(QCursor(Qt.PointingHandCursor))
-                b.setStyleSheet(f"background:{card}; color:{fg}; border:1px solid {bdr}; border-radius:13px; padding:5px 12px; font-size:8.5pt; font-weight:600;")
+                b.setStyleSheet(btn_qss)
                 b.clicked.connect(fn)
                 top.addWidget(b)
             vl.addLayout(top)
@@ -724,40 +635,44 @@ def _build_qt_classes():
             inner = QWidget()
             inner.setStyleSheet("background: transparent;")
             il = QVBoxLayout(inner)
-            il.setContentsMargins(0, 0, 4, 0)
+            il.setContentsMargins(0, 0, 2, 0)
             il.setSpacing(8)
 
             if not parent.history:
-                emp = QLabel("No commands executed yet.")
+                emp = QLabel("No commands yet.")
                 emp.setAlignment(Qt.AlignCenter)
-                emp.setStyleSheet(f"color: {sub}; padding: 48px 0;")
+                emp.setStyleSheet(f"color: {t['muted']}; padding: 48px 0;")
                 il.addWidget(emp)
             else:
                 for item in parent.history:
                     d = item["data"]
                     st = str(d.get("status") or "ready")
-                    acc = STATUS_ACCENTS.get(st, STATUS_ACCENTS["ready"])[0 if dark else 1]
+                    acc = t.get(f"status_{st}", t["status_ready"])
                     row = QFrame()
                     row.setCursor(QCursor(Qt.PointingHandCursor))
-                    row.setStyleSheet(f"QFrame {{ background: {card}; border: 1px solid {bdr}; border-radius: 14px; }}")
+                    row.setStyleSheet(
+                        f"QFrame {{ background: {t['card']}; border: 1px solid {t['border']}; border-radius: 10px; }}"
+                    )
                     rl = QVBoxLayout(row)
-                    rl.setContentsMargins(14, 9, 14, 9)
-                    rl.setSpacing(2)
+                    rl.setContentsMargins(12, 9, 12, 9)
+                    rl.setSpacing(3)
 
                     tr = QHBoxLayout()
                     cl = QLabel(str(d.get("text") or "—"))
-                    cl.setStyleSheet(f"color: {fg}; font-weight: 700; font-size: 9.5pt;")
+                    cl.setStyleSheet(f"color: {t['text']}; font-weight: 600; font-size: 9.5pt; border: none;")
                     ts = QLabel(item["timestamp"])
-                    ts.setStyleSheet(f"color: {sub}; font-size: 8pt;")
+                    ts.setStyleSheet(f"color: {t['muted']}; font-size: 8pt; border: none;")
                     tr.addWidget(cl, 1)
                     tr.addWidget(ts)
                     rl.addLayout(tr)
 
                     br = QHBoxLayout()
                     ilbl = QLabel(str(d.get("intent") or "unknown"))
-                    ilbl.setStyleSheet(f"color: {sub}; font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 8.2pt;")
+                    ilbl.setStyleSheet(
+                        f"color: {t['muted']}; font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 8.2pt; border: none;"
+                    )
                     slbl = QLabel(STATUS_LABELS.get(st, st))
-                    slbl.setStyleSheet(f"color: {acc}; font-weight: 700; font-size: 8pt;")
+                    slbl.setStyleSheet(f"color: {acc}; font-weight: 700; font-size: 8pt; border: none;")
                     br.addWidget(ilbl)
                     br.addStretch()
                     br.addWidget(slbl)
@@ -776,11 +691,11 @@ def _build_qt_classes():
             vl.addWidget(scroll, 1)
 
     class VoiceAssistantWindow(QMainWindow):
-        """Signature Liquid Sapphire Glass (Dark) & Pearl Magenta-Violet (Light) Window."""
+        """Simple, intuitive Dark/Light GUI with live voice-level visualizer."""
 
         def __init__(
             self,
-            start_handler: Callable[[], dict[str, Any]] | None = None,
+            start_handler: Callable[..., dict[str, Any]] | None = None,
             text_handler: Callable[[str], dict[str, Any]] | None = None,
             voice_available: bool | None = None,
         ) -> None:
@@ -796,127 +711,116 @@ def _build_qt_classes():
             self.stats = {"total": 0, "executed": 0, "blocked": 0, "failed": 0}
             self._demo_index = 0
             self._is_busy = False
+            self._is_listening = False
+            self._stop_event: threading.Event | None = None
             self._current_data: dict[str, Any] | None = None
 
             self._signals = _Signals()
             self._signals.result_ready.connect(self._on_async_result)
+            self._signals.voice_level.connect(self._on_voice_level)
+            self._signals.voice_stage.connect(self._on_voice_stage)
 
-            self.setWindowTitle("Voice Linux Assistant — Team Linux Helwan")
-            self.resize(560, 760)
-            self.setMinimumSize(480, 650)
+            self.setWindowTitle("Voice Linux Assistant")
+            self.resize(540, 740)
+            self.setMinimumSize(460, 620)
 
             self._build_ui()
             self._apply_theme()
 
-        def _make_shadow(self, blur: int = 22, dy: int = 6, color: QColor | None = None) -> QGraphicsDropShadowEffect:
-            eff = QGraphicsDropShadowEffect(self)
-            eff.setBlurRadius(blur)
-            eff.setOffset(0, dy)
-            eff.setColor(color or QColor(0, 0, 0, 80))
-            return eff
-
         def _build_ui(self) -> None:
-            self.canvas = CanvasBackground()
-            self.setCentralWidget(self.canvas)
+            self.root = QWidget()
+            self.setCentralWidget(self.root)
 
-            layout = QVBoxLayout(self.canvas)
-            layout.setContentsMargins(28, 22, 28, 20)
-            layout.setSpacing(15)
+            layout = QVBoxLayout(self.root)
+            layout.setContentsMargins(24, 20, 24, 18)
+            layout.setSpacing(12)
 
-            # ---- Header: Centered Wireframe Title + Circular Utility Buttons ----
-            hdr_row = QHBoxLayout()
-            hdr_row.setSpacing(8)
+            # ---- Header: Title + Status Pill + Clear Dark/Light Switch ----
+            hdr = QHBoxLayout()
+            hdr.setSpacing(10)
 
-            # Left balance spacer matching right buttons
-            self.history_icon_btn = QPushButton("☰")
-            self.history_icon_btn.setToolTip("Command History")
-            self.history_icon_btn.setFixedSize(38, 38)
-            self.history_icon_btn.setCursor(QCursor(Qt.PointingHandCursor))
-            self.history_icon_btn.clicked.connect(self._open_history)
-            self.history_icon_btn.setGraphicsEffect(self._make_shadow(18, 4))
-            hdr_row.addWidget(self.history_icon_btn)
-
-            title_col = QVBoxLayout()
-            title_col.setSpacing(4)
+            title_box = QVBoxLayout()
+            title_box.setSpacing(3)
             self.title_lbl = QLabel("Voice Linux Assistant")
-            self.title_lbl.setAlignment(Qt.AlignCenter)
-            title_col.addWidget(self.title_lbl)
+            title_box.addWidget(self.title_lbl)
 
-            pill_wrap = QHBoxLayout()
-            pill_wrap.addStretch()
+            status_row = QHBoxLayout()
+            status_row.setSpacing(6)
             self.status_pill = QLabel("● Ready")
-            self.status_pill.setAlignment(Qt.AlignCenter)
-            self.status_pill.setFixedHeight(26)
-            pill_wrap.addWidget(self.status_pill)
-            pill_wrap.addStretch()
-            title_col.addLayout(pill_wrap)
-            hdr_row.addLayout(title_col, 1)
+            self.status_pill.setFixedHeight(22)
+            self.status_pill.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            status_row.addWidget(self.status_pill)
+            status_row.addStretch()
+            title_box.addLayout(status_row)
+            hdr.addLayout(title_box, 1)
 
-            self.theme_icon_btn = QPushButton("☀")
-            self.theme_icon_btn.setToolTip("Switch Liquid Glass Dark / Pearl Violet Light")
-            self.theme_icon_btn.setFixedSize(38, 38)
-            self.theme_icon_btn.setCursor(QCursor(Qt.PointingHandCursor))
-            self.theme_icon_btn.clicked.connect(self.toggle_theme)
-            self.theme_icon_btn.setGraphicsEffect(self._make_shadow(18, 4))
-            hdr_row.addWidget(self.theme_icon_btn)
+            self.theme_btn = QPushButton("Light Mode")
+            self.theme_btn.setFixedHeight(34)
+            self.theme_btn.setCursor(QCursor(Qt.PointingHandCursor))
+            self.theme_btn.clicked.connect(self.toggle_theme)
+            hdr.addWidget(self.theme_btn, 0, Qt.AlignVCenter)
 
-            layout.addLayout(hdr_row)
+            layout.addLayout(hdr)
 
-            # ---- 1. START HERO ROW (Start Pill + Image-4 4-Bar Equalizer Card) ----
-            start_row = QHBoxLayout()
-            start_row.setSpacing(12)
+            # ---- 1. Voice Control Card (Start Button + Real Voice-Reactive Visualizer) ----
+            self.voice_card = QFrame()
+            self.voice_card.setObjectName("card")
+            vc = QVBoxLayout(self.voice_card)
+            vc.setContentsMargins(16, 16, 16, 14)
+            vc.setSpacing(10)
 
             self.start_btn = QPushButton("Start Listening")
-            self.start_btn.setFixedHeight(52)
+            self.start_btn.setFixedHeight(46)
             self.start_btn.setCursor(QCursor(Qt.PointingHandCursor))
-            self.start_btn.clicked.connect(self.start_listening)
-            self._start_shadow = self._make_shadow(26, 8, QColor(56, 189, 248, 90))
-            self.start_btn.setGraphicsEffect(self._start_shadow)
-            start_row.addWidget(self.start_btn, 1)
+            self.start_btn.clicked.connect(self._on_start_or_stop_clicked)
+            vc.addWidget(self.start_btn)
 
-            self.eq_widget = EqualizerPill()
-            self.eq_widget.clicked.connect(self.start_listening)
-            start_row.addWidget(self.eq_widget)
+            self.voice_meter = VoiceLevelWidget()
+            vc.addWidget(self.voice_meter)
 
-            layout.addLayout(start_row)
+            self.mic_hint_lbl = QLabel("Click Start Listening and speak a command")
+            self.mic_hint_lbl.setAlignment(Qt.AlignCenter)
+            vc.addWidget(self.mic_hint_lbl)
 
-            # Slim pill natural-speech / text bar (Image 1 pill input + circular arrow button!)
+            layout.addWidget(self.voice_card)
+
+            # ---- Simple Type-a-Command Row ----
             input_row = QHBoxLayout()
-            input_row.setSpacing(10)
+            input_row.setSpacing(8)
 
             self.cmd_input = QLineEdit()
-            self.cmd_input.setFixedHeight(42)
-            self.cmd_input.setPlaceholderText('Speak naturally or type... e.g. "I want to browse the web"')
+            self.cmd_input.setFixedHeight(40)
+            self.cmd_input.setPlaceholderText("Or type a command (e.g. open firefox, check disk space)...")
             self.cmd_input.returnPressed.connect(self.submit_text_command)
-            self.cmd_input.setGraphicsEffect(self._make_shadow(18, 5))
             input_row.addWidget(self.cmd_input, 1)
 
-            self.run_btn = QPushButton("→")
-            self.run_btn.setFixedSize(42, 42)
+            self.run_btn = QPushButton("Run")
+            self.run_btn.setFixedSize(72, 40)
             self.run_btn.setCursor(QCursor(Qt.PointingHandCursor))
             self.run_btn.clicked.connect(self.submit_text_command)
-            self.run_btn.setGraphicsEffect(self._make_shadow(20, 6))
             input_row.addWidget(self.run_btn)
 
             layout.addLayout(input_row)
 
-            # ---- 2. TEXT CARD (Wireframe Block 2) ----
-            self.text_card = LiquidCard(radius=20, flare_pos="top")
+            # ---- 2. TEXT CARD ----
+            self.text_card = QFrame()
+            self.text_card.setObjectName("card")
             tl = QVBoxLayout(self.text_card)
-            tl.setContentsMargins(20, 14, 20, 16)
-            tl.setSpacing(6)
+            tl.setContentsMargins(16, 12, 16, 13)
+            tl.setSpacing(4)
             self.text_cap = QLabel("TEXT")
             tl.addWidget(self.text_cap)
-            self.text_lbl = QLabel("Tap Start Listening and speak freely...")
+            self.text_lbl = QLabel("Waiting for a voice or text command...")
             self.text_lbl.setWordWrap(True)
             tl.addWidget(self.text_lbl)
             layout.addWidget(self.text_card)
 
-            # ---- 3. INTENT CARD (Wireframe Block 3) ----
-            self.intent_card = LiquidCard(radius=20, flare_pos="bottom")
+            # ---- 3. INTENT CARD ----
+            self.intent_card = QFrame()
+            self.intent_card.setObjectName("card")
             il = QVBoxLayout(self.intent_card)
-            il.setContentsMargins(20, 14, 20, 16)
-            il.setSpacing(10)
+            il.setContentsMargins(16, 12, 16, 13)
+            il.setSpacing(8)
 
             ihdr = QHBoxLayout()
             self.intent_cap = QLabel("INTENT")
@@ -936,15 +840,16 @@ def _build_qt_classes():
             irow.addStretch()
             il.addLayout(irow)
 
-            self.conf_bar = PillProgressBar()
+            self.conf_bar = ConfidenceBar()
             il.addWidget(self.conf_bar)
             layout.addWidget(self.intent_card)
 
-            # ---- 4. RESULT CARD (Wireframe Block 4 — Expands) ----
-            self.result_card = LiquidCard(radius=22, flare_pos="top")
+            # ---- 4. RESULT CARD ----
+            self.result_card = QFrame()
+            self.result_card.setObjectName("card")
             rl = QVBoxLayout(self.result_card)
-            rl.setContentsMargins(20, 14, 20, 16)
-            rl.setSpacing(8)
+            rl.setContentsMargins(16, 12, 16, 13)
+            rl.setSpacing(6)
 
             rhdr = QHBoxLayout()
             self.result_cap = QLabel("RESULT")
@@ -956,13 +861,13 @@ def _build_qt_classes():
 
             self.result_box = QPlainTextEdit()
             self.result_box.setReadOnly(True)
-            self.result_box.setPlaceholderText("Linux output or security decision appears here...")
+            self.result_box.setPlaceholderText("Command output will appear here...")
             rl.addWidget(self.result_box, 1)
             layout.addWidget(self.result_card, 1)
 
-            # ---- Clean Tactile Bottom Bar (Image-1 Pill Toggle + Demo + History) ----
+            # ---- Clean Footer Row ----
             footer = QHBoxLayout()
-            footer.setSpacing(10)
+            footer.setSpacing(8)
 
             self.history_btn = QPushButton("History (0)")
             self.history_btn.setFixedHeight(32)
@@ -970,7 +875,7 @@ def _build_qt_classes():
             self.history_btn.clicked.connect(self._open_history)
             footer.addWidget(self.history_btn)
 
-            self.demo_btn = QPushButton("Next Demo")
+            self.demo_btn = QPushButton("Demo")
             self.demo_btn.setFixedHeight(32)
             self.demo_btn.setCursor(QCursor(Qt.PointingHandCursor))
             self.demo_btn.clicked.connect(self.cycle_demo)
@@ -980,113 +885,89 @@ def _build_qt_classes():
 
             self.safe_lbl = QLabel("Safe Power")
             footer.addWidget(self.safe_lbl)
-            self.safe_toggle = TogglePill(checked=True)
+            self.safe_toggle = SimpleSwitch(checked=True)
             self.safe_toggle.toggled.connect(self._on_safe_toggled)
             footer.addWidget(self.safe_toggle)
 
             layout.addLayout(footer)
 
-        def _apply_theme(self) -> None:
-            dark = self.theme_name == "dark"
-            self.canvas.dark_mode = dark
-            self.canvas.update()
+        def _theme(self) -> dict[str, str]:
+            return THEMES[self.theme_name]
 
-            title_col = "#f8fafc" if dark else "#1e1b4b"
-            cap_col = "#7dd3fc" if dark else "#8b5cf6"
-            body_col = "#f1f5f9" if dark else "#1e293b"
-            muted_col = "#94a3b8" if dark else "#64748b"
+        def _apply_theme(self) -> None:
+            t = self._theme()
+            dark = self.theme_name == "dark"
+
+            self.root.setStyleSheet(
+                f"QWidget {{ background: {t['bg']}; color: {t['text']}; font-family: 'Ubuntu', 'Segoe UI', sans-serif; }}"
+                "QLabel { background: transparent; border: none; }"
+                f"QFrame#card {{ background: {t['card']}; border: 1px solid {t['border']}; border-radius: 14px; }}"
+            )
 
             self.title_lbl.setStyleSheet(
-                f"color: {title_col}; font-size: 16.5pt; font-weight: 800; letter-spacing: -0.2px; background: transparent;"
+                f"color: {t['text']}; font-size: 15pt; font-weight: 700; letter-spacing: -0.2px;"
             )
-            for cap in (self.text_cap, self.intent_cap, self.result_cap, self.conf_lbl):
+            for cap in (self.text_cap, self.intent_cap, self.result_cap):
                 cap.setStyleSheet(
-                    f"color: {cap_col}; font-size: 8pt; font-weight: 800; letter-spacing: 1.1px; background: transparent;"
+                    f"color: {t['muted']}; font-size: 8pt; font-weight: 700; letter-spacing: 0.9px;"
                 )
-            self.text_lbl.setStyleSheet(f"color: {body_col}; font-size: 11.8pt; font-weight: 600; background: transparent;")
+            self.conf_lbl.setStyleSheet(f"color: {t['muted']}; font-size: 8.5pt; font-weight: 700;")
+            self.text_lbl.setStyleSheet(f"color: {t['text']}; font-size: 11.5pt; font-weight: 600;")
             self.intent_lbl.setStyleSheet(
-                f"color: {body_col}; font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 11.5pt; font-weight: 700; background: transparent;"
+                f"color: {t['text']}; font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 11pt; font-weight: 700;"
             )
-            self.safe_lbl.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt; font-weight: 700; background: transparent;")
+            self.mic_hint_lbl.setStyleSheet(f"color: {t['muted']}; font-size: 8.5pt;")
+            self.safe_lbl.setStyleSheet(f"color: {t['muted']}; font-size: 8.5pt; font-weight: 600;")
 
-            self.theme_icon_btn.setText("☀" if dark else "☾")
-            circ_qss = (
-                "QPushButton { background: rgba(30, 58, 120, 0.55); color: #bae6fd; "
-                "border: 1.2px solid rgba(147, 197, 253, 0.42); border-radius: 19px; font-size: 11pt; font-weight: 700; }"
-                "QPushButton:hover { background: rgba(56, 189, 248, 0.30); color: #ffffff; border-color: #7dd3fc; }"
-                if dark
-                else
-                "QPushButton { background: #ffffff; color: #7c3aed; border: 1px solid #eceef8; "
-                "border-radius: 19px; font-size: 11pt; font-weight: 700; }"
-                "QPushButton:hover { background: #f5f3ff; color: #ec4899; }"
+            self.theme_btn.setText("☀  Light" if dark else "☾  Dark")
+            btn_qss = (
+                f"QPushButton {{ background: {t['btn_bg']}; color: {t['text']}; "
+                f"border: 1px solid {t['btn_border']}; border-radius: 9px; padding: 0 13px; font-size: 8.8pt; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {t['btn_hover']}; }}"
+                f"QPushButton:disabled {{ color: {t['subtle']}; }}"
             )
-            self.history_icon_btn.setStyleSheet(circ_qss)
-            self.theme_icon_btn.setStyleSheet(circ_qss)
+            self.theme_btn.setStyleSheet(btn_qss)
+            self.history_btn.setStyleSheet(btn_qss)
+            self.demo_btn.setStyleSheet(btn_qss)
 
-            if dark:
-                self.start_btn.setStyleSheet(
-                    "QPushButton { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #0ea5e9, stop:0.5 #2563eb, stop:1 #6366f1); "
-                    "color: #ffffff; border: 1.2px solid rgba(186, 230, 253, 0.55); border-radius: 26px; font-size: 11pt; font-weight: 800; }"
-                    "QPushButton:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #38bdf8, stop:0.5 #3b82f6, stop:1 #818cf8); }"
-                    "QPushButton:disabled { background: rgba(14, 165, 233, 0.45); color: #e0f2fe; }"
-                )
-                self._start_shadow.setColor(QColor(56, 189, 248, 105))
-                self.cmd_input.setStyleSheet(
-                    "QLineEdit { background: rgba(12, 26, 58, 0.72); color: #f8fafc; "
-                    "border: 1.2px solid rgba(147, 197, 253, 0.30); border-radius: 21px; padding: 0 18px; font-size: 9.5pt; }"
-                    "QLineEdit:focus { border: 1.4px solid #38bdf8; background: rgba(15, 34, 74, 0.88); }"
-                )
-                self.run_btn.setStyleSheet(
-                    "QPushButton { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0ea5e9, stop:1 #6366f1); "
-                    "color: #ffffff; border: 1px solid rgba(186,230,253,0.45); border-radius: 21px; font-size: 13pt; font-weight: 800; }"
-                    "QPushButton:hover { background: #38bdf8; }"
-                )
-                foot_qss = (
-                    "QPushButton { background: rgba(20, 40, 86, 0.52); color: #cbd5e1; "
-                    "border: 1px solid rgba(147, 197, 253, 0.25); border-radius: 16px; padding: 0 14px; font-size: 8.5pt; font-weight: 700; }"
-                    "QPushButton:hover { background: rgba(56, 189, 248, 0.24); color: #ffffff; border-color: #7dd3fc; }"
-                )
-            else:
-                self.start_btn.setStyleSheet(
-                    "QPushButton { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ec4899, stop:0.55 #a855f7, stop:1 #6d28d9); "
-                    "color: #ffffff; border: none; border-radius: 26px; font-size: 11pt; font-weight: 800; }"
-                    "QPushButton:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #f472b6, stop:0.55 #c084fc, stop:1 #7c3aed); }"
-                    "QPushButton:disabled { background: #c084fc; color: #ffffff; }"
-                )
-                self._start_shadow.setColor(QColor(168, 85, 247, 100))
-                self.cmd_input.setStyleSheet(
-                    "QLineEdit { background: #ffffff; color: #1e1b4b; border: 1.2px solid #e6e4f2; "
-                    "border-radius: 21px; padding: 0 18px; font-size: 9.5pt; }"
-                    "QLineEdit:focus { border: 1.5px solid #a855f7; }"
-                )
-                self.run_btn.setStyleSheet(
-                    "QPushButton { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #ec4899, stop:1 #7c3aed); "
-                    "color: #ffffff; border: none; border-radius: 21px; font-size: 13pt; font-weight: 800; }"
-                    "QPushButton:hover { background: #9333ea; }"
-                )
-                foot_qss = (
-                    "QPushButton { background: #ffffff; color: #6d28d9; border: 1px solid #e9e6f6; "
-                    "border-radius: 16px; padding: 0 14px; font-size: 8.5pt; font-weight: 700; }"
-                    "QPushButton:hover { background: #f5f3ff; color: #ec4899; }"
-                )
+            self.cmd_input.setStyleSheet(
+                f"QLineEdit {{ background: {t['input_bg']}; color: {t['text']}; "
+                f"border: 1px solid {t['input_border']}; border-radius: 10px; padding: 0 13px; font-size: 9.5pt; }}"
+                f"QLineEdit:focus {{ border: 1.5px solid {t['accent']}; }}"
+            )
+            self.run_btn.setStyleSheet(
+                f"QPushButton {{ background: {t['accent']}; color: #ffffff; border: none; "
+                f"border-radius: 10px; font-size: 9.5pt; font-weight: 700; }}"
+                f"QPushButton:hover {{ background: {t['accent_hover']}; }}"
+                f"QPushButton:disabled {{ background: {t['bar_track']}; color: {t['muted']}; }}"
+            )
 
-            self.history_btn.setStyleSheet(foot_qss)
-            self.demo_btn.setStyleSheet(foot_qss)
-
-            for card in (self.text_card, self.intent_card, self.result_card):
-                card.set_theme(dark)
-            self.eq_widget.set_state(self._is_busy, dark)
-            self.conf_bar.set_dark(dark)
-            self.safe_toggle.set_dark(dark)
+            self._style_start_button()
+            self.voice_meter.set_theme(t)
+            self.conf_bar.set_theme(t)
+            self.safe_toggle.set_theme(t)
 
             if self._current_data is not None:
                 self._update_view(self._current_data)
             else:
-                self._set_status("ready")
+                self._set_status("listening" if self._is_listening else "ready")
                 self.result_box.setStyleSheet(
-                    f"background: transparent; border: none; color: {muted_col}; "
+                    f"background: transparent; border: none; color: {t['muted']}; "
                     "font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 9.5pt;"
                 )
+
+        def _style_start_button(self) -> None:
+            t = self._theme()
+            if self._is_listening:
+                bg, hov = t["stop"], t["stop_hover"]
+            else:
+                bg, hov = t["accent"], t["accent_hover"]
+            self.start_btn.setStyleSheet(
+                f"QPushButton {{ background: {bg}; color: #ffffff; border: none; "
+                f"border-radius: 11px; font-size: 10.8pt; font-weight: 700; }}"
+                f"QPushButton:hover {{ background: {hov}; }}"
+                f"QPushButton:disabled {{ background: {t['bar_track']}; color: {t['muted']}; }}"
+            )
 
         def toggle_theme(self) -> None:
             self.theme_name = "light" if self.theme_name == "dark" else "dark"
@@ -1099,21 +980,19 @@ def _build_qt_classes():
             HistoryDialog(self).exec_()
 
         def _set_status(self, state: str) -> None:
-            dark = self.theme_name == "dark"
-            key = state if state in STATUS_ACCENTS else "ready"
-            acc = STATUS_ACCENTS[key][0 if dark else 1]
+            t = self._theme()
+            key = state if state in STATUS_LABELS else "ready"
+            acc = t.get(f"status_{key}", t["status_ready"])
             label = STATUS_LABELS.get(key, key.title())
-            pill_bg = "rgba(15, 35, 78, 0.72)" if dark else "#ffffff"
-            self.status_pill.setText(f"● {label}")
+
+            self.status_pill.setText(f"●  {label}")
             self.status_pill.setStyleSheet(
-                f"background: {pill_bg}; color: {acc}; border: 1.2px solid {acc}; "
-                "border-radius: 13px; padding: 2px 14px; font-size: 8.5pt; font-weight: 700;"
+                f"background: transparent; color: {acc}; border: none; font-size: 8.8pt; font-weight: 700;"
             )
             self.result_status_lbl.setText(label.upper())
             self.result_status_lbl.setStyleSheet(
-                f"color: {acc}; font-size: 8pt; font-weight: 800; letter-spacing: 0.9px; background: transparent;"
+                f"color: {acc}; font-size: 8pt; font-weight: 800; letter-spacing: 0.7px;"
             )
-            self.result_card.set_theme(dark, acc)
 
         def _set_entities(self, pairs: list[tuple[str, str]]) -> None:
             while self.entities_row.count():
@@ -1122,14 +1001,11 @@ def _build_qt_classes():
                 if w is not None:
                     w.setParent(None)
                     w.deleteLater()
-            dark = self.theme_name == "dark"
+            t = self._theme()
             pill_qss = (
-                "background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.42); "
-                "border-radius: 10px; padding: 3px 10px; font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 8.5pt; font-weight: 700;"
-                if dark
-                else
-                "background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #fce7f3, stop:1 #ede9fe); color: #7c3aed; "
-                "border: 1px solid #ddd6fe; border-radius: 10px; padding: 3px 10px; font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 8.5pt; font-weight: 700;"
+                f"background: {t['pill_bg']}; color: {t['pill_fg']}; border: 1px solid {t['pill_border']}; "
+                "border-radius: 8px; padding: 2px 9px; font-family: 'DejaVu Sans Mono', Consolas, monospace; "
+                "font-size: 8.3pt; font-weight: 600;"
             )
             for k, v in pairs:
                 tag = QLabel(f"{k}: {v}")
@@ -1138,28 +1014,81 @@ def _build_qt_classes():
 
         def _set_busy(self, busy: bool, listening: bool = False) -> None:
             self._is_busy = busy
-            self.start_btn.setEnabled(not busy)
+            self._is_listening = busy and listening
             self.run_btn.setEnabled(not busy)
             self.demo_btn.setEnabled(not busy)
-            self.eq_widget.set_state(busy, self.theme_name == "dark")
-            if busy and listening:
-                self.start_btn.setText("Listening... Speak now")
+            self.cmd_input.setEnabled(not busy)
+
+            if self._is_listening:
+                # Keep Start/Stop button enabled while listening so user can stop anytime
+                self.start_btn.setEnabled(True)
+                self.start_btn.setText("Stop Listening")
+                self.voice_meter.set_listening(True)
+                self.mic_hint_lbl.setText("Listening — speak now (stops automatically when you pause)")
                 self._set_status("listening")
             elif busy:
+                self.start_btn.setEnabled(False)
                 self.start_btn.setText("Processing...")
+                self.voice_meter.set_listening(False)
+                self.mic_hint_lbl.setText("Processing command...")
                 self._set_status("pending")
             else:
+                self.start_btn.setEnabled(True)
                 self.start_btn.setText("Start Listening")
+                self.voice_meter.set_listening(False)
+                self.mic_hint_lbl.setText("Click Start Listening and speak a command")
+            self._style_start_button()
+
+        def _on_voice_level(self, level: float) -> None:
+            if self._is_listening:
+                self.voice_meter.set_level(level)
+
+        def _on_voice_stage(self, stage: str) -> None:
+            if not self._is_busy:
+                return
+            if stage == "listening":
+                self._is_listening = True
+                self.voice_meter.set_listening(True)
+                self.start_btn.setEnabled(True)
+                self.start_btn.setText("Stop Listening")
+                self.mic_hint_lbl.setText("Listening — speak now (stops automatically when you pause)")
+                self._set_status("listening")
+                self._style_start_button()
+            elif stage == "transcribing":
+                self._is_listening = False
+                self.voice_meter.set_listening(False)
+                self.start_btn.setEnabled(False)
+                self.start_btn.setText("Transcribing...")
+                self.mic_hint_lbl.setText("Transcribing your speech locally with Whisper...")
+                self.result_box.setPlainText("Transcribing audio offline...")
+                self._set_status("transcribing")
+                self._style_start_button()
+            elif stage == "processing":
+                self._is_listening = False
+                self.voice_meter.set_listening(False)
+                self.start_btn.setEnabled(False)
+                self.start_btn.setText("Running...")
+                self.mic_hint_lbl.setText("Validating and executing command...")
+                self._set_status("pending")
+                self._style_start_button()
 
         # ---- Handlers ----
 
-        def set_start_handler(self, fn: Callable[[], dict[str, Any]] | None, voice_available: bool | None = None) -> None:
+        def set_start_handler(self, fn: Callable[..., dict[str, Any]] | None, voice_available: bool | None = None) -> None:
             self.start_handler = fn
             if voice_available is not None:
                 self.voice_available = voice_available
 
         def set_text_handler(self, fn: Callable[[str], dict[str, Any]]) -> None:
             self.text_handler = fn
+
+        def _on_start_or_stop_clicked(self) -> None:
+            if self._is_listening and self._stop_event is not None:
+                self._stop_event.set()
+                self.start_btn.setEnabled(False)
+                self.start_btn.setText("Finishing...")
+                return
+            self.start_listening()
 
         def start_listening(self) -> None:
             if self._is_busy:
@@ -1175,19 +1104,28 @@ def _build_qt_classes():
                         "confidence": 0.0,
                         "entities": {},
                         "status": "failed",
-                        "error_message": "Audio dependencies are not ready. Type your command in the bar above.",
+                        "error_message": "Audio dependencies are not ready. Type your command below.",
                     },
                     run_executor=False,
                 )
                 return
 
+            stop_ev = threading.Event()
+            self._stop_event = stop_ev
             self._set_busy(True, listening=True)
-            self.text_lbl.setText("Listening... speak freely now")
-            self.result_box.setPlainText("Listening on microphone (stops automatically after you pause)...")
+            self.text_lbl.setText("Listening...")
+            self.result_box.setPlainText("Speak your command clearly into the microphone...")
+
+            handler = self.start_handler
 
             def worker() -> None:
                 try:
-                    data = self.start_handler() if self.start_handler else {}
+                    data = _invoke_start_handler(
+                        handler,
+                        level_callback=lambda lvl: self._signals.voice_level.emit(float(lvl)),
+                        stage_callback=lambda st: self._signals.voice_stage.emit(str(st)),
+                        stop_event=stop_ev,
+                    )
                 except Exception as exc:
                     data = {
                         "text": "",
@@ -1211,7 +1149,7 @@ def _build_qt_classes():
             self.cmd_input.clear()
             self._set_busy(True, listening=False)
             self.text_lbl.setText(raw)
-            self.result_box.setPlainText("Understanding & validating command...")
+            self.result_box.setPlainText("Running command...")
 
             def worker() -> None:
                 try:
@@ -1238,6 +1176,7 @@ def _build_qt_classes():
             self.render(sample, run_executor=(sample.get("status") == "pending"))
 
         def _on_async_result(self, data: dict[str, Any], run_exec: bool) -> None:
+            self._stop_event = None
             self._set_busy(False)
             self.render(data, run_executor=run_exec)
 
@@ -1259,7 +1198,7 @@ def _build_qt_classes():
             return payload
 
         def _update_view(self, payload: dict[str, Any]) -> None:
-            dark = self.theme_name == "dark"
+            t = self._theme()
             status = str(payload.get("status") or "ready")
             text = payload.get("text") or "—"
             intent = payload.get("intent") or "unknown"
@@ -1277,40 +1216,28 @@ def _build_qt_classes():
             self._set_entities(pairs)
             self._set_status(status)
 
-            acc = STATUS_ACCENTS.get(status, STATUS_ACCENTS["ready"])[0 if dark else 1]
-            normal_fg = "#e2e8f0" if dark else "#1e293b"
+            acc = t.get(f"status_{status}", t["status_ready"])
+            mono = "font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 9.5pt;"
 
             if status == "executed":
-                self.result_box.setStyleSheet(
-                    f"background: transparent; border: none; color: {normal_fg}; "
-                    "font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 9.5pt;"
-                )
+                self.result_box.setStyleSheet(f"background: transparent; border: none; color: {t['text']}; {mono}")
                 self.result_box.setPlainText(cmd_output or "Command executed successfully.")
             elif status == "blocked_security":
                 self.result_box.setStyleSheet(
-                    f"background: transparent; border: none; color: {acc}; "
-                    "font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 9.5pt; font-weight: 700;"
+                    f"background: transparent; border: none; color: {acc}; {mono} font-weight: 700;"
                 )
                 self.result_box.setPlainText(f"BLOCKED: {friendly_error(err)}")
             elif status == "needs_confirmation":
-                self.result_box.setStyleSheet(
-                    f"background: transparent; border: none; color: {acc}; "
-                    "font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 9.5pt;"
-                )
+                self.result_box.setStyleSheet(f"background: transparent; border: none; color: {acc}; {mono}")
                 self.result_box.setPlainText("Awaiting user confirmation...")
             elif status == "cancelled":
-                self.result_box.setStyleSheet(
-                    f"background: transparent; border: none; color: {acc}; "
-                    "font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 9.5pt;"
-                )
+                self.result_box.setStyleSheet(f"background: transparent; border: none; color: {acc}; {mono}")
                 self.result_box.setPlainText("Cancelled safely by user.")
             elif status == "failed":
-                self.result_box.setStyleSheet(
-                    f"background: transparent; border: none; color: {acc}; "
-                    "font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 9.5pt;"
-                )
+                self.result_box.setStyleSheet(f"background: transparent; border: none; color: {acc}; {mono}")
                 self.result_box.setPlainText(friendly_error(err))
             else:
+                self.result_box.setStyleSheet(f"background: transparent; border: none; color: {t['muted']}; {mono}")
                 self.result_box.setPlainText(cmd_output or "")
 
         def _append_history(self, payload: dict[str, Any]) -> None:
@@ -1340,7 +1267,7 @@ def _build_qt_classes():
                 self.result_box.setPlainText(f"Export failed: {exc}")
 
         def ask_confirmation(self, data: dict[str, Any]) -> None:
-            dlg = ConfirmDialog(self, data, self.safe_power_mode, dark=(self.theme_name == "dark"))
+            dlg = ConfirmDialog(self, data, self.safe_power_mode, theme=self._theme())
             if dlg.exec_() == QDialog.Accepted:
                 self.on_confirm(data)
             else:
@@ -1369,12 +1296,12 @@ def _build_qt_classes():
 
 _qapp_instance: Any = None
 _window_instance: Any = None
-_pending_start_handler: Callable[[], dict[str, Any]] | None = None
+_pending_start_handler: Callable[..., dict[str, Any]] | None = None
 _pending_text_handler: Callable[[str], dict[str, Any]] | None = None
 _pending_voice_available: bool | None = None
 
 
-def set_start_handler(fn: Callable[[], dict[str, Any]] | None, voice_available: bool | None = None) -> None:
+def set_start_handler(fn: Callable[..., dict[str, Any]] | None, voice_available: bool | None = None) -> None:
     global _pending_start_handler, _pending_voice_available
     _pending_start_handler = fn
     _pending_voice_available = voice_available
@@ -1390,7 +1317,7 @@ def set_text_handler(fn: Callable[[str], dict[str, Any]]) -> None:
 
 
 def create_app(
-    start_handler: Callable[[], dict[str, Any]] | None = None,
+    start_handler: Callable[..., dict[str, Any]] | None = None,
     text_handler: Callable[[str], dict[str, Any]] | None = None,
     voice_available: bool | None = None,
 ):
@@ -1407,7 +1334,7 @@ def create_app(
 
 
 def launch(
-    start_handler: Callable[[], dict[str, Any]] | None = None,
+    start_handler: Callable[..., dict[str, Any]] | None = None,
     text_handler: Callable[[str], dict[str, Any]] | None = None,
     voice_available: bool | None = None,
     demo_first: bool = False,

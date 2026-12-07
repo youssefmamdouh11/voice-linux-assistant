@@ -33,7 +33,7 @@ Function: `execute(command)`
 
 ## 2.1 GUI Interface (`gui/app.py`)
 
-- `VoiceAssistantWindow` (built with `PyQt5`, approved by the project spec `"Tkinter or PyQt5"`): Clean minimalist Dark/Light single-column interface strictly matching the team-agreed wireframe (`docs/gui_wireframe.drawio.png`): centered `Voice Linux Assistant` header & live status badge, `Start Listening` button + slim typed-command input bar, `TEXT` card, `INTENT` card (with entity tags & confidence bar), scrollable multi-line `RESULT` card, plus a clean `History` dialog, `Demo` cycler, `Safe Power` demo guard, and modal `Confirmation` dialog.
+- `VoiceAssistantWindow` (built with `PyQt5`, approved by the project spec `"Tkinter or PyQt5"`): Clean, intuitive Dark/Light single-column interface matching the team-agreed wireframe (`docs/gui_wireframe.drawio.png`): `Voice Linux Assistant` header with live status & `Light / Dark` mode toggle, `Start Listening` / `Stop Listening` control with a real-time 21-bar microphone loudness visualizer (`VoiceLevelWidget` driven by `main.listen_once_with_meter`), slim typed-command bar, `TEXT` card, `INTENT` card (entity pills & confidence bar), scrollable `RESULT` card, plus `History` dialog, `Demo` cycler, `Safe Power` switch, and modal `Confirmation` dialog.
 - `launch(start_handler=None, text_handler=None, voice_available=None, demo_first=False)`: Entry point used by `main.py` (`python main.py` or `python main.py --demo`). Auto-selects `QT_QPA_PLATFORM=wayland` under WSLg and never instantiates `QApplication` on module import so headless `pytest` stays clean.
 
 ## 3. Security & Validation Module Interface (`os_security/validator.py`)
