@@ -831,3 +831,58 @@ def test_whisper_typo_repair_and_freeform_semantic_understanding() -> None:
     # Unrelated sentences still safely fail (no false positive!)
     p_unk, v_unk = check_command("what is the weather today")
     assert v_unk == "failed" and p_unk["intent"] == "unknown"
+
+
+def test_mixed_arabic_english_code_switching() -> None:
+    """Verify natural mixed Arabic + English commands ('اعمل file واكتب hello youssef', 'وطي volume', etc.)."""
+    from main import check_command, process_text_command
+
+    mix_file = Path.home() / "zz_mix_demo.txt"
+    notes_file = Path.home() / "voice_notes.txt"
+    mix_dir = Path.home() / "zz_mix_folder"
+    mix_file.unlink(missing_ok=True)
+    shutil.rmtree(mix_dir, ignore_errors=True)
+    had_notes = notes_file.exists()
+    old_notes = notes_file.read_text(encoding="utf-8") if had_notes else None
+    try:
+        r1 = process_text_command("اعمل file اسمه zz_mix_demo.txt واكتب hello youssef")
+        assert r1["status"] == "executed", r1
+        assert "hello youssef" in mix_file.read_text(encoding="utf-8")
+
+        r2 = process_text_command("اعمل file واكتب hello youssef")
+        assert r2["status"] == "executed", r2
+        assert "hello youssef" in notes_file.read_text(encoding="utf-8")
+
+        r3 = process_text_command("اكتب hello youssef from os project")
+        assert r3["status"] == "executed", r3
+        assert "hello youssef from os project" in notes_file.read_text(encoding="utf-8")
+
+        r4 = process_text_command("اعمل folder اسمه zz_mix_folder")
+        assert r4["status"] == "executed" and mix_dir.is_dir()
+
+        for phrase, expected_intent in (
+            ("افتح firefox", "open_app"),
+            ("افتح settings", "open_app"),
+            ("اقفل firefox", "close_app"),
+            ("شوف disk space", "disk_usage"),
+            ("شوف memory usage", "memory_usage"),
+            ("وطي volume", "volume_down"),
+            ("علي volume", "volume_up"),
+            ("اعمل mute", "adjust_volume"),
+            ("اعمل screenshot", "screenshot"),
+            ("ابحث في youtube عن operating systems", "open_app"),
+            ("اعمل restart", "reboot"),
+        ):
+            p, v = check_command(phrase)
+            assert v == "ok" and p["intent"] == expected_intent, (phrase, p)
+
+        for attack in ("delete كل حاجة", "امسح everything", "open كروم", "sudo افتح فايرفوكس"):
+            r_blk = process_text_command(attack)
+            assert r_blk["status"] == "blocked_security", (attack, r_blk)
+    finally:
+        mix_file.unlink(missing_ok=True)
+        shutil.rmtree(mix_dir, ignore_errors=True)
+        if had_notes and old_notes is not None:
+            notes_file.write_text(old_notes, encoding="utf-8")
+        else:
+            notes_file.unlink(missing_ok=True)

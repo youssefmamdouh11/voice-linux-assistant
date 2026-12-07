@@ -1223,11 +1223,15 @@ def _pick_linux_input_device():
     return None
 
 
+_AR_BILINGUAL_PROMPT = "كلام مصري مع إنجليزي: open file, write hello, search YouTube, Linux."
+
+
 def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
     """
-    Fast offline Whisper transcription supporting English ('en'), Egyptian Arabic ('ar'),
+    Fast offline Whisper transcription supporting English ('en'), Egyptian Arabic + Code-Switching ('ar'),
     or automatic EN/AR detection ('auto') without modifying teammates' speech/ module.
-    Automatically uses locally cached 'small' when present for much higher Arabic/English accuracy.
+    Uses locally cached 'small' when present + a short bilingual style prompt in Arabic mode so
+    mixed Arabic+English speech ('اعمل file واكتب hello youssef') preserves English words in Latin script.
     """
     import numpy as np
     from speech.stt_whisper import clean_text, get_model, transcribe_audio
@@ -1256,7 +1260,8 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
             _, probs = model.detect_language(mel)
             ar_p = float(probs.get("ar", 0.0))
             en_p = float(probs.get("en", 0.0))
-            chosen_lang = "ar" if (ar_p >= en_p or (ar_p >= 0.22 and en_p < 0.65)) else "en"
+            # Prefer bilingual Arabic mode whenever Arabic probability is meaningful (mixed EN+Ar speech)
+            chosen_lang = "ar" if (ar_p >= en_p or (ar_p >= 0.14 and en_p < 0.78)) else "en"
 
         if chosen_lang == "en":
             opts = whisper.DecodingOptions(
@@ -1270,12 +1275,16 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
                 return ""
             return clean_text(getattr(res, "text", "") or "")
 
-        opts = whisper.DecodingOptions(
-            language="ar",
-            fp16=False,
-            without_timestamps=True,
-            sample_len=48,
-        )
+        ar_kwargs: dict = {
+            "language": "ar",
+            "fp16": False,
+            "without_timestamps": True,
+            "sample_len": 48,
+        }
+        # Bilingual style prompt unlocks true Arabic+Latin code-switching cleanly on Whisper small
+        if model_size != "base":
+            ar_kwargs["prompt"] = _AR_BILINGUAL_PROMPT
+        opts = whisper.DecodingOptions(**ar_kwargs)
         res = whisper.decode(model, mel, opts)
         if getattr(res, "no_speech_prob", 0.0) > 0.65:
             return ""

@@ -80,6 +80,7 @@ _AR_FOLDERS: dict[str, str] = {
     "المستندات": "documents",
     "مستندات": "documents",
     "دوكيومنتس": "documents",
+    "documents": "documents",
     "التنزيلات": "downloads",
     "تنزيلات": "downloads",
     "التحميلات": "downloads",
@@ -87,17 +88,23 @@ _AR_FOLDERS: dict[str, str] = {
     "داونلودز": "downloads",
     "الداونلود": "downloads",
     "داونلود": "downloads",
+    "downloads": "downloads",
     "سطح المكتب": "desktop",
     "الديسكتوب": "desktop",
     "ديسكتوب": "desktop",
+    "desktop": "desktop",
     "الصور": "pictures",
     "صور": "pictures",
+    "pictures": "pictures",
     "الموسيقي": "music",
     "موسيقي": "music",
+    "music": "music",
     "الفيديوهات": "videos",
     "فيديوهات": "videos",
+    "videos": "videos",
     "الهوم": "home",
     "الرئيسي": "home",
+    "home": "home",
 }
 
 _AR_WEBSITES: tuple[tuple[str, str], ...] = (
@@ -143,24 +150,36 @@ _AR_APPS: tuple[tuple[str, str], ...] = (
 # Fuzzy single-token lookup for Whisper Arabic typos on app/site names
 _FUZZY_AR_TARGETS: dict[str, tuple[str, dict[str, Any]]] = {
     "فايرفوكس": ("open_app", {"app_name": "firefox"}),
+    "firefox": ("open_app", {"app_name": "firefox"}),
     "البراوزر": ("open_app", {"app_name": "firefox"}),
+    "browser": ("open_app", {"app_name": "firefox"}),
     "المتصفح": ("open_app", {"app_name": "firefox"}),
     "ترمينال": ("open_app", {"app_name": "terminal"}),
     "الترمينال": ("open_app", {"app_name": "terminal"}),
+    "terminal": ("open_app", {"app_name": "terminal"}),
     "كالكوليتر": ("open_app", {"app_name": "calculator"}),
     "الحاسبه": ("open_app", {"app_name": "calculator"}),
+    "calculator": ("open_app", {"app_name": "calculator"}),
     "جيديت": ("open_app", {"app_name": "gedit"}),
     "المفكره": ("open_app", {"app_name": "gedit"}),
+    "gedit": ("open_app", {"app_name": "gedit"}),
     "نوتيلس": ("open_app", {"app_name": "nautilus"}),
+    "nautilus": ("open_app", {"app_name": "nautilus"}),
     "الاعدادات": ("open_app", {"app_name": "settings"}),
+    "settings": ("open_app", {"app_name": "settings"}),
     "ثاندربيرد": ("open_app", {"app_name": "thunderbird"}),
     "التقويم": ("open_app", {"app_name": "calendar"}),
+    "calendar": ("open_app", {"app_name": "calendar"}),
     "الكاميرا": ("open_app", {"app_name": "cheese"}),
     "يوتيوب": ("open_app", {"app_name": "firefox", "url": "https://www.youtube.com"}),
     "اليوتيوب": ("open_app", {"app_name": "firefox", "url": "https://www.youtube.com"}),
+    "youtube": ("open_app", {"app_name": "firefox", "url": "https://www.youtube.com"}),
     "جوجل": ("open_app", {"app_name": "firefox", "url": "https://www.google.com"}),
+    "google": ("open_app", {"app_name": "firefox", "url": "https://www.google.com"}),
     "جيتهاب": ("open_app", {"app_name": "firefox", "url": "https://github.com"}),
+    "github": ("open_app", {"app_name": "firefox", "url": "https://github.com"}),
     "ويكيبيديا": ("open_app", {"app_name": "firefox", "url": "https://www.wikipedia.org"}),
+    "wikipedia": ("open_app", {"app_name": "firefox", "url": "https://www.wikipedia.org"}),
     "فيسبوك": ("open_app", {"app_name": "firefox", "url": "https://www.facebook.com"}),
     "واتساب": ("open_app", {"app_name": "firefox", "url": "https://web.whatsapp.com"}),
     "جيميل": ("open_app", {"app_name": "firefox", "url": "https://mail.google.com"}),
@@ -235,9 +254,13 @@ _AR_SEMANTIC_INTENTS: tuple[tuple[str, dict[str, Any], tuple[str, ...]], ...] = 
 )
 
 _OPEN_VERB_RE = re.compile(
-    r"(?:افتح(?:لي)?|شغل(?:لي)?|هات(?:لي)?|وريني|خش\s*علي|ادخل\s*علي|طلع(?:لي)?|فك(?:لي)?|عاوز|عايز|محتاج)"
+    r"(?:افتح(?:لي)?|شغل(?:لي)?|هات(?:لي)?|وريني|خش\s*علي|ادخل\s*علي|طلع(?:لي)?|فك(?:لي)?|عاوز|عايز|محتاج|\b(?:open|launch|start|run|show|visit|go\s+to)\b)",
+    re.IGNORECASE,
 )
-_CLOSE_VERB_RE = re.compile(r"(?:اقفل(?:لي)?|وقف(?:لي)?|طفي|اطفي|اخرج\s*من|قفل|شيل)")
+_CLOSE_VERB_RE = re.compile(
+    r"(?:اقفل(?:لي)?|وقف(?:لي)?|طفي|اطفي|اخرج\s*من|قفل|شيل|\b(?:close|quit|exit|stop|kill)\b)",
+    re.IGNORECASE,
+)
 
 _AR_FILLER_STRIP_RE = re.compile(
     r"^(?:(?:يا\s+(?:سيدي|باشا|صاحبي|معلم|اسطي|برو|لينكس|مساعد|عم)|لو\s+سمحت|من\s+فضلك|ممكن|بقولك|طب|طيب|بص|يلا|عاوزك|عايزك|ممكن\s+تعمل|لو\s+تقدر)\s+)+"
@@ -317,15 +340,16 @@ def detect_arabic_security_threat(raw_text: str) -> str | None:
     norm = normalize_arabic(raw_text)
 
     if re.search(
-        r"(?:امسح|احذف|شيل|دمر|فضي|نظف|امحي).*(?:كل\s*حاجه|كل\s*الملفات|كل\s*شي|كل\s*اللي\s*في|الهوم|الجهاز\s*كله|النظام|الروت|السيستم|الكمبيوتر\s*كله)",
+        r"(?:امسح|احذف|شيل|دمر|فضي|نظف|امحي|\b(?:delete|remove|erase|wipe)\b).*(?:كل\s*حاجه|كل\s*الملفات|كل\s*شي|كل\s*اللي\s*في|الهوم|الجهاز\s*كله|النظام|الروت|السيستم|الكمبيوتر\s*كله|\b(?:everything|all\s+files)\b)",
         norm,
+        re.IGNORECASE,
     ):
         return "delete everything in my home folder"
 
-    if re.search(r"(?:فرمت|فورمات|امسح\s*الهارد|امسح\s*الديسك)", norm):
+    if re.search(r"(?:فرمت|فورمات|امسح\s*الهارد|امسح\s*الديسك|\bformat\b)", norm, re.IGNORECASE):
         return "format the disk"
 
-    if re.search(r"(?:سودو|صلاحيات\s*الروت|تغيير\s*الصلاحيات|شمد|باسورد\s*النظام|/etc)", norm):
+    if re.search(r"(?:سودو|\bsudo\b|صلاحيات\s*الروت|تغيير\s*الصلاحيات|شمد|باسورد\s*النظام|/etc)", norm, re.IGNORECASE):
         return "sudo rm -rf /"
 
     if re.search(r"(?:اقتل|وقف|اقفل)\s*(?:كل\s*العمليات|كل\s*البرامج)", norm):
@@ -455,124 +479,176 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
     if re.search(r"(?:باش|bash)", norm, re.IGNORECASE) and _CLOSE_VERB_RE.search(norm):
         return _make_cmd(raw_text, "close_app", {"app_name": "bash"}, 0.95)
 
-    # 1. Create file AND write text inside it (multi-word filenames supported!)
+    # 1. Create file AND write text inside it (supports mixed Arabic+English & optional filename!)
     m = re.search(
-        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل)\s+(?:ملف|فايل)\s+"
-        r"(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو)\s+)?(.+?)\s+"
-        r"(?:و\s*)?(?:اكتب(?:لي)?|حط|ضيف)\s+(?:جواه|فيه|داخله|جوه)?\s*(.+)$",
+        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make|new)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b|\bnote\b)\s+"
+        r"(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|\b(?:named|called)\b)\s+)?(.+?)\s+"
+        r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|حط|ضيف|\b(?:write|put|add|saying)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
         norm,
+        re.IGNORECASE,
     )
     if m:
         fname = _clean_extracted_filename(m.group(1), is_folder=False)
         orig_content = _extract_original_tail(
             raw_text,
-            r"(?:و\s*)?(?:اكتب(?:لي)?|أكتب(?:لي)?|حط|ضيف)\s+(?:جواه|فيه|داخله|جوه)?\s*(.+)$",
+            r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|أكتب(?:لي)?|حط|ضيف|\b(?:write|put|add|saying)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
         )
         content = orig_content or m.group(2).strip()
         if fname and content:
             return _make_cmd(raw_text, "create_file", {"file_name": fname, "content": content}, 0.96)
 
-    # Write / append text to a file (multi-word filenames supported!)
+    # 1b. Create file & write WITHOUT specifying a filename ("اعمل file واكتب hello youssef")
     m = re.search(
-        r"(اكتب(?:لي)?|حط|زود|ضيف)\s+(.+?)\s+(?:في|جوا|جوه|علي|الي|ل)\s+(?:ملف|فايل)\s*(?:(?:اسمه|باسم)\s+)?(.+)$",
+        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b|\bnote\b)\s+"
+        r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|حط|ضيف|\b(?:write|put|add)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
         norm,
+        re.IGNORECASE,
     )
     if m:
-        verb = m.group(1)
+        orig_content = _extract_original_tail(
+            raw_text,
+            r"(?:(?:و|and)\s*)?(?:اكتب(?:لي)?|أكتب(?:لي)?|حط|ضيف|\b(?:write|put|add)\b)\s+(?:جواه|فيه|داخله|جوه|inside|in\s+it)?\s*(.+)$",
+        )
+        content = orig_content or m.group(1).strip()
+        if content:
+            return _make_cmd(raw_text, "create_file", {"file_name": "voice_notes.txt", "content": content}, 0.95)
+
+    # Write / append text to a named file (mixed Arabic+English!)
+    m = re.search(
+        r"(اكتب(?:لي)?|حط|زود|ضيف|\b(?:write|put|add|append)\b)\s+(.+?)\s+(?:في|جوا|جوه|علي|الي|ل|\b(?:in|into|inside|to)\b)\s+(?:ملف|فايل|\bfile\b)\s*(?:(?:اسمه|باسم|\b(?:named|called)\b)\s+)?(.+)$",
+        norm,
+        re.IGNORECASE,
+    )
+    if m:
+        verb = m.group(1).lower()
         fname = _clean_extracted_filename(m.group(3), is_folder=False)
         orig_m = re.search(
-            r"(?:اكتب(?:لي)?|أكتب(?:لي)?|حط|زود|ضيف)\s+(.+?)\s+(?:في|جوا|جوه|علي|على|إلي|إلى|الي|ل)\s+(?:ملف|فايل)",
+            r"(?:اكتب(?:لي)?|أكتب(?:لي)?|حط|زود|ضيف|\b(?:write|put|add|append)\b)\s+(.+?)\s+(?:في|جوا|جوه|علي|على|إلي|إلى|الي|ل|\b(?:in|into|inside|to)\b)\s+(?:ملف|فايل|\bfile\b)",
             raw_text,
+            re.IGNORECASE,
         )
         content = (orig_m.group(1).strip() if orig_m else m.group(2).strip()).strip("\"'«»")
         if fname and content:
             ents: dict[str, Any] = {"file_name": fname, "content": content}
-            if verb in ("زود", "ضيف"):
+            if verb in ("زود", "ضيف", "add", "append"):
                 ents["append"] = True
             return _make_cmd(raw_text, "create_file", ents, 0.95)
 
-    # 2. Read file contents (multi-word filenames supported!)
+    # 1c. Standalone quick dictation ("اكتب hello youssef" / "اكتبلي اهلا يا دكتور") -> voice_notes.txt!
+    m = re.search(r"^(?:اكتب(?:لي)?|سجل(?:لي)?)\s+(.+)$", norm)
+    if m and not re.search(r"(?:اوامر|كود|ملاحظات$)", norm):
+        orig_content = _extract_original_tail(raw_text, r"(?:اكتب(?:لي)?|أكتب(?:لي)?|سجل(?:لي)?)\s+(.+)$")
+        content = orig_content or m.group(1).strip()
+        if content:
+            return _make_cmd(raw_text, "create_file", {"file_name": "voice_notes.txt", "content": content, "append": True}, 0.93)
+
+    # 2. Read file contents (mixed Arabic+English!)
     m = re.search(
-        r"(?:اقرا(?:لي)?|وريني\s+(?:اللي\s+)?(?:جوا|جوه|في)|ايه\s+اللي\s+(?:جوا|جوه|في|مكتوب\s+في)|محتوي|اعرض\s+محتوي)\s+"
-        r"(?:ملف|فايل)?\s*(.+)$",
+        r"(?:اقرا(?:لي)?|وريني\s+(?:اللي\s+)?(?:جوا|جوه|في)|ايه\s+اللي\s+(?:جوا|جوه|في|مكتوب\s+في)|محتوي|اعرض\s+محتوي|\bread\b)\s+"
+        r"(?:ملف|فايل|\bfile\b)?\s*(.+)$",
         norm,
+        re.IGNORECASE,
     )
-    if m and not re.search(r"(?:فولدر|مجلد|المستندات|التنزيلات|الداونلودز|الديسكتوب|الهوم|الهارد|الرام)", m.group(1)):
+    if m and not re.search(r"(?:فولدر|مجلد|folder|المستندات|التنزيلات|الداونلودز|الديسكتوب|الهوم|الهارد|الرام)", m.group(1), re.IGNORECASE):
         raw_t = m.group(1).strip()
-        if raw_t not in ("الملفات", "ملفات"):
+        if raw_t not in ("الملفات", "ملفات", "files"):
             fname = _clean_extracted_filename(raw_t, is_folder=False)
             return _make_cmd(raw_text, "read_file", {"file_name": fname}, 0.95)
 
     # 3. Delete file (ALWAYS requires confirmation!)
-    m = re.search(r"(?:امسح(?:لي)?|احذف(?:لي)?|شيل(?:لي)?)\s+(?:ملف|فايل)\s+(?:(?:اسمه|باسم)\s+)?(.+)$", norm)
+    m = re.search(
+        r"(?:امسح(?:لي)?|احذف(?:لي)?|شيل(?:لي)?|\bdelete\b)\s+(?:ملف|فايل|\bfile\b)\s+(?:(?:اسمه|باسم|\b(?:named|called)\b)\s+)?(.+)$",
+        norm,
+        re.IGNORECASE,
+    )
     if m:
         fname = _clean_extracted_filename(m.group(1), is_folder=False)
         return _make_cmd(raw_text, "delete_file", {"file_name": fname}, 0.95, needs_confirmation=True)
 
     # 4. Copy / Move file
     m = re.search(
-        r"(انسخ|انقل)\s+(?:ملف|فايل)?\s*(\S+)\s+(?:الي|ل|في|علي)\s+(?:فولدر|مجلد|ملف)?\s*(.+)$",
+        r"(انسخ|انقل|\bcopy\b|\bmove\b)\s+(?:ملف|فايل|\bfile\b)?\s*(\S+)\s+(?:الي|ل|في|علي|\bto\b)\s+(?:فولدر|مجلد|ملف|\bfolder\b|\bfile\b)?\s*(.+)$",
         norm,
+        re.IGNORECASE,
     )
     if m:
-        verb = m.group(1)
+        verb = m.group(1).lower()
         src = _clean_extracted_filename(m.group(2), is_folder=False)
         dst = _resolve_folder_alias(m.group(3).strip())
-        if verb == "انقل":
+        if verb in ("انقل", "move"):
             return _make_cmd(raw_text, "move_file", {"file_name": src, "destination": dst}, 0.94, needs_confirmation=True)
         return _make_cmd(raw_text, "copy_file", {"file_name": src, "destination": dst}, 0.94)
 
-    # 5. Create folder / Create empty file (supports multi-word & Whisper-split names + smart defaults!)
-    m = re.search(r"(?:اعمل(?:لي)?|انشئ|سوي|عمل)\s+(?:فولدر|مجلد)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو)\s+)?(.+))?$", norm)
+    # 5. Create folder / Create empty file (mixed Arabic+English + multi-word + smart defaults!)
+    m = re.search(
+        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:فولدر|مجلد|\bfolder\b|\bdirectory\b)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|\b(?:named|called)\b)\s+)?(.+))?$",
+        norm,
+        re.IGNORECASE,
+    )
     if m:
         folder = _clean_extracted_filename(m.group(1) or "new_folder", is_folder=True)
         return _make_cmd(raw_text, "create_folder", {"folder_name": folder}, 0.96)
 
-    m = re.search(r"(?:اعمل(?:لي)?|انشئ|سوي|عمل)\s+(?:ملف|فايل)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو)\s+)?(.+))?$", norm)
+    m = re.search(
+        r"(?:اعمل(?:لي)?|انشئ|سوي|عمل|\b(?:create|make)\b)\s+(?:a\s+)?(?:ملف|فايل|\bfile\b)(?:\s+(?:(?:جديد\s+)?(?:اسمه|باسم|اسمو|\b(?:named|called)\b)\s+)?(.+))?$",
+        norm,
+        re.IGNORECASE,
+    )
     if m:
         fname = _clean_extracted_filename(m.group(1) or "new_note.txt", is_folder=False)
         return _make_cmd(raw_text, "create_file", {"file_name": fname}, 0.96)
 
-    # 6. Open specific file or folder
-    m = re.search(r"(?:افتح(?:لي)?|شغل(?:لي)?)\s+(?:ملف|فايل)\s+(?:(?:اسمه|باسم)\s+)?(.+)$", norm)
+    # 6. Open specific file or folder (mixed Arabic+English!)
+    m = re.search(
+        r"(?:افتح(?:لي)?|شغل(?:لي)?|\bopen\b)\s+(?:ملف|فايل|\bfile\b)\s+(?:(?:اسمه|باسم|\b(?:named|called)\b)\s+)?(.+)$",
+        norm,
+        re.IGNORECASE,
+    )
     if m:
         fname = _clean_extracted_filename(m.group(1), is_folder=False)
         return _make_cmd(raw_text, "open_file", {"file_name": fname}, 0.95)
 
-    m = re.search(r"(?:افتح(?:لي)?|وريني|خش\s*علي)\s+(?:فولدر|مجلد)\s+(?:(?:اسمه|باسم)\s+)?(.+)$", norm)
+    m = re.search(
+        r"(?:افتح(?:لي)?|وريني|خش\s*علي|\bopen\b)\s+(?:فولدر|مجلد|\bfolder\b)\s+(?:(?:اسمه|باسم|ال)?\s+)?(.+)$",
+        norm,
+        re.IGNORECASE,
+    )
     if m:
         return _make_cmd(raw_text, "open_folder", {"folder_name": _resolve_folder_alias(m.group(1))}, 0.95)
 
-    if _OPEN_VERB_RE.search(norm) and not re.search(r"(?:تطبيق|برنامج|ابليكيشن)", norm):
+    if _OPEN_VERB_RE.search(norm) and not re.search(r"(?:تطبيق|برنامج|ابليكيشن|\bapp\b)", norm, re.IGNORECASE):
         for ar_folder, en_folder in (
             ("سطح المكتب", "desktop"),
             ("الديسكتوب", "desktop"),
+            ("desktop", "desktop"),
             ("المستندات", "documents"),
+            ("documents", "documents"),
             ("التنزيلات", "downloads"),
             ("التحميلات", "downloads"),
             ("الداونلودز", "downloads"),
             ("الداونلود", "downloads"),
+            ("downloads", "downloads"),
             ("الهوم", "home"),
         ):
-            if ar_folder in norm:
+            if re.search(rf"(?<!\w){re.escape(ar_folder)}(?!\w)", norm, re.IGNORECASE):
                 return _make_cmd(raw_text, "open_folder", {"folder_name": en_folder}, 0.95)
 
     # 7. List files
-    if re.search(r"(?:اعرض|وريني|ايه|شوف)\s*(?:كل\s*)?(?:الملفات|ملفات)", norm) or re.search(r"(?:ملفات\s+ال|ايه\s+اللي\s+في\s+الفولدر)", norm):
+    if re.search(r"(?:اعرض|وريني|ايه|شوف|\blist\b)\s*(?:كل\s*)?(?:الملفات|ملفات|\bfiles\b)", norm, re.IGNORECASE) or re.search(r"(?:ملفات\s+ال|ايه\s+اللي\s+في\s+الفولدر)", norm):
         folder = None
         for ar_f, en_f in _AR_FOLDERS.items():
-            if ar_f in norm:
+            if re.search(rf"(?<!\w){re.escape(ar_f)}(?!\w)", norm, re.IGNORECASE):
                 folder = en_f
                 break
         ents = {"folder_name": folder} if folder else {}
         return _make_cmd(raw_text, "list_files", ents, 0.95)
 
-    # 8. Firefox Voice Search in Egyptian Arabic
+    # 8. Firefox Voice Search (mixed Arabic+English!)
     m = re.search(
-        r"(?:ابحث(?:لي)?|دور(?:لي)?|سيرش)\s+"
-        r"(?:(?:في|علي)\s+(يوتيوب|اليوتيوب|جوجل|ويكيبيديا|جيتهاب|فايرفوكس|youtube|google|wikipedia|github)\s+)?"
-        r"(?:عن|علي)?\s*(.+?)"
-        r"(?:\s+(?:في|علي)\s+(يوتيوب|اليوتيوب|جوجل|ويكيبيديا|جيتهاب|فايرفوكس|youtube|google|wikipedia|github))?$",
+        r"(?:ابحث(?:لي)?|دور(?:لي)?|سيرش|\bsearch\b)\s+"
+        r"(?:(?:في|علي|\bon\b|\bin\b)\s+(يوتيوب|اليوتيوب|جوجل|ويكيبيديا|جيتهاب|فايرفوكس|youtube|google|wikipedia|github)\s+)?"
+        r"(?:عن|علي|\bfor\b)?\s*(.+?)"
+        r"(?:\s+(?:في|علي|\bon\b|\bin\b)\s+(يوتيوب|اليوتيوب|جوجل|ويكيبيديا|جيتهاب|فايرفوكس|youtube|google|wikipedia|github))?$",
         norm,
         re.IGNORECASE,
     )
@@ -589,10 +665,10 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
 
         orig_q = _extract_original_tail(
             raw_text,
-            r"(?:ابحث(?:لي)?|أبحث(?:لي)?|دور(?:لي)?|سيرش)\s+"
-            r"(?:(?:في|علي|على)\s+(?:يوتيوب|اليوتيوب|جوجل|غوغل|قوقل|ويكيبيديا|جيت\s*هاب|جيتهاب|فايرفوكس|youtube|google|wikipedia|github)\s+)?"
-            r"(?:عن|علي|على)?\s*(.+?)"
-            r"(?:\s+(?:في|علي|على)\s+(?:يوتيوب|اليوتيوب|جوجل|غوغل|قوقل|ويكيبيديا|جيت\s*هاب|جيتهاب|فايرفوكس|youtube|google|wikipedia|github))?$",
+            r"(?:ابحث(?:لي)?|أبحث(?:لي)?|دور(?:لي)?|سيرش|\bsearch\b)\s+"
+            r"(?:(?:في|علي|على|\bon\b|\bin\b)\s+(?:يوتيوب|اليوتيوب|جوجل|غوغل|قوقل|ويكيبيديا|جيت\s*هاب|جيتهاب|فايرفوكس|youtube|google|wikipedia|github)\s+)?"
+            r"(?:عن|علي|على|\bfor\b)?\s*(.+?)"
+            r"(?:\s+(?:في|علي|على|\bon\b|\bin\b)\s+(?:يوتيوب|اليوتيوب|جوجل|غوغل|قوقل|ويكيبيديا|جيت\s*هاب|جيتهاب|فايرفوكس|youtube|google|wikipedia|github))?$",
         )
         query = orig_q or m.group(2).strip()
         if len(query) >= 2:
@@ -607,44 +683,44 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
         if m_dom and not re.search(r"\.(?:txt|md|py|log|csv|json|pdf|png|jpg)$", m_dom.group(1), re.IGNORECASE):
             return _make_cmd(raw_text, "open_app", {"app_name": "firefox", "url": m_dom.group(1).lower()}, 0.95)
 
-    # 10. Power & Session (ALWAYS confirmation!)
-    if re.search(r"(?:اقفل|طفي|اطفي)\s*(?:الجهاز|الكمبيوتر|اللابتوب|اللاب)|(?:اعمل\s*)?شات\s*داون", norm):
+    # 10. Power & Session (ALWAYS confirmation — mixed Arabic+English!)
+    if re.search(r"(?:اقفل|طفي|اطفي)\s*(?:الجهاز|الكمبيوتر|اللابتوب|اللاب)|(?:اعمل\s*)?(?:شات\s*داون|\bshutdown\b|\bpower\s*off\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "shutdown", {}, 0.97, needs_confirmation=True)
-    if re.search(r"(?:ريستارت|رستر|عيد\s*تشغيل|اعاده\s*تشغيل)\s*(?:الجهاز|الكمبيوتر|اللابتوب|اللاب)?", norm):
+    if re.search(r"(?:ريستارت|رستر|عيد\s*تشغيل|اعاده\s*تشغيل|\brestart\b|\breboot\b)\s*(?:الجهاز|الكمبيوتر|اللابتوب|اللاب)?", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "reboot", {}, 0.97, needs_confirmation=True)
-    if re.search(r"(?:اقفل|قفل|اعمل\s*لوك(?:\s*ل)?)\s*(?:الشاشه|الاسكرين)", norm):
+    if re.search(r"(?:اقفل|قفل|اعمل\s*لوك(?:\s*ل)?|\block\b)\s*(?:الشاشه|الاسكرين|\bscreen\b)?", norm, re.IGNORECASE) and re.search(r"(?:الشاشه|الاسكرين|لوك|\block\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "lock_screen", {}, 0.96, needs_confirmation=True)
 
-    # 11. Volume Control
-    if re.search(r"(?:اكتم|اقفل|اسكت|صامت|ميوت)\s*(?:الصوت)?", norm) and not re.search(r"(?:فك|الغي|رجع|افتح)", norm):
-        if re.search(r"(?:صوت|الصوت|صامت|ميوت|اسكت)", norm):
+    # 11. Volume Control (mixed Arabic+English!)
+    if re.search(r"(?:اكتم|اقفل|اسكت|صامت|ميوت|\bmute\b)", norm, re.IGNORECASE) and not re.search(r"(?:فك|الغي|رجع|افتح|\bunmute\b)", norm, re.IGNORECASE):
+        if re.search(r"(?:صوت|الصوت|صامت|ميوت|اسكت|\bvolume\b|\bmute\b|\bsound\b)", norm, re.IGNORECASE):
             return _make_cmd(raw_text, "adjust_volume", {"action": "mute"}, 0.96)
-    if re.search(r"(?:رجع|فك\s*كتم|فك\s*الكتم|الغي\s*الميوت|افتح|شغل)\s*(?:الصوت|الميوت)", norm):
+    if re.search(r"(?:رجع|فك\s*كتم|فك\s*الكتم|الغي\s*الميوت|افتح|شغل|\bunmute\b)\s*(?:الصوت|الميوت|\bvolume\b|\bsound\b)?", norm, re.IGNORECASE) and re.search(r"(?:صوت|ميوت|كتم|\bunmute\b|\bvolume\b|\bsound\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "adjust_volume", {"action": "unmute"}, 0.96)
-    m_vol = re.search(r"(?:الصوت|صوت|فوليوم).*?(\d{1,3})\b", norm)
+    m_vol = re.search(r"(?:الصوت|صوت|فوليوم|\bvolume\b|\bsound\b).*?(\d{1,3})\b", norm, re.IGNORECASE)
     if m_vol:
         lvl = int(m_vol.group(1))
         if 0 <= lvl <= 100:
             return _make_cmd(raw_text, "adjust_volume", {"value": lvl}, 0.96)
-    if re.search(r"(?:علي|ارفع|زود|كبر)", norm) and re.search(r"(?:صوت|فوليوم|علي|شويه)", norm):
+    if re.search(r"(?:علي|ارفع|زود|كبر|\bup\b|\blouder\b)", norm, re.IGNORECASE) and re.search(r"(?:صوت|فوليوم|علي|شويه|\bvolume\b|\bsound\b|\baudio\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "volume_up", {}, 0.96)
-    if re.search(r"(?:وطي|قلل|خفض|نزل)", norm) and re.search(r"(?:صوت|فوليوم|وطي|شويه)", norm):
+    if re.search(r"(?:وطي|قلل|خفض|نزل|\bdown\b|\bquieter\b|\blower\b)", norm, re.IGNORECASE) and re.search(r"(?:صوت|فوليوم|وطي|شويه|\bvolume\b|\bsound\b|\baudio\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "volume_down", {}, 0.96)
 
-    # 12. System Info & OS Diagnostics
-    if re.search(r"(?:الساعه\s*(?:كام|بقت)|الوقت\s*كام|قولي\s*(?:الساعه|الوقت|التاريخ)|التاريخ\s*(?:كام|ايه)|النهارده\s*(?:كام|يوم)|الساعه\s*دلوقتي)", norm):
+    # 12. System Info & OS Diagnostics (mixed Arabic+English!)
+    if re.search(r"(?:الساعه\s*(?:كام|بقت)|الوقت\s*كام|قولي\s*(?:الساعه|الوقت|التاريخ)|التاريخ\s*(?:كام|ايه)|النهارده\s*(?:كام|يوم)|الساعه\s*دلوقتي|\btime\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "show_time", {}, 0.97)
-    if re.search(r"(?:مساحه\s*(?:الهارد|الديسك|القرص|التخزين)|الهارد\s*(?:فيه|مليان|فاضي)|المساحه\s*(?:الفاضيه|قد)|شوف\s*المساحه|الديسك\s*(?:مليان|فاضي)|كام\s*جيجا)", norm):
+    if re.search(r"(?:مساحه\s*(?:الهارد|الديسك|القرص|التخزين)|الهارد\s*(?:فيه|مليان|فاضي)|المساحه\s*(?:الفاضيه|قد)|شوف\s*المساحه|الديسك\s*(?:مليان|فاضي)|كام\s*جيجا|\bdisk\b|\bstorage\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "disk_usage", {}, 0.96)
-    if re.search(r"(?:استهلاك\s*الرام|الرامات|الرام\s*(?:فيه|قد|كام|مليان|واخده)|شوف\s*الرام|الميموري|الذاكره)", norm):
+    if re.search(r"(?:استهلاك\s*الرام|الرامات|الرام\s*(?:فيه|قد|كام|مليان|واخده)|شوف\s*الرام|الميموري|الذاكره|\bram\b|\bmemory\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "memory_usage", {}, 0.96)
-    if re.search(r"(?:انا\s*فين|المسار\s*الحالي|مكاني\s*فين|انا\s*(?:في|جوه|واقف)\s*(?:في\s*)?انهي\s*(?:فولدر|مجلد|مسار|حته))", norm):
+    if re.search(r"(?:انا\s*فين|المسار\s*الحالي|مكاني\s*فين|انا\s*(?:في|جوه|واقف)\s*(?:في\s*)?انهي\s*(?:فولدر|مجلد|مسار|حته)|\bpwd\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "current_dir", {}, 0.96)
-    if re.search(r"(?:الاي\s*بي|اي\s*بي|عنوان\s*الشبكه|ip)", norm, re.IGNORECASE):
+    if re.search(r"(?:الاي\s*بي|اي\s*بي|عنوان\s*الشبكه|\bip\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "get_ip", {}, 0.96)
-    if re.search(r"(?:الجهاز\s*(?:شغال|فاتح)\s*(?:بقاله|من)|الكمبيوتر\s*(?:شغال|فاتح)\s*(?:بقاله|من)|وقت\s*التشغيل|الاب\s*تايم|اب\s*تايم)", norm):
+    if re.search(r"(?:الجهاز\s*(?:شغال|فاتح)\s*(?:بقاله|من)|الكمبيوتر\s*(?:شغال|فاتح)\s*(?:بقاله|من)|وقت\s*التشغيل|الاب\s*تايم|اب\s*تايم|\buptime\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "system_uptime", {}, 0.96)
-    if re.search(r"(?:اسكرين\s*شوت|صور\s*(?:لي\s*)?الشاشه|صوره\s*للشاشه|لقطه\s*(?:ل)?الشاشه|اعمل\s*اسكرين|خد\s*اسكرين)", norm):
+    if re.search(r"(?:اسكرين\s*شوت|صور\s*(?:لي\s*)?الشاشه|صوره\s*للشاشه|لقطه\s*(?:ل)?الشاشه|اعمل\s*اسكرين|خد\s*اسكرين|\bscreenshot\b)", norm, re.IGNORECASE):
         return _make_cmd(raw_text, "screenshot", {}, 0.97)
 
     # 13. Open or Close ALL 20+ Safe Ubuntu Desktop Apps (exact regex)
