@@ -40,7 +40,7 @@ _validator = CommandValidator()
 # Runs strictly AFTER security text validation passes. Never bypasses validator.validate().
 
 _FILLER_PREFIX_RE = re.compile(
-    r"^(?:(?:hey|hi|hello|yo|ok|okay|assistant|linux|buddy|bro|please|um|uh)\s+)*"
+    r"^(?:(?:hey|hi|hello|yo|ok|okay|assistant|linux|liny|lenny|linny|buddy|bro|please|um|uh)\s+)*"
     r"(?:(?:can you|could you|would you|will you|do you mind|please|"
     r"i want to|i wanna|i need to|i would like to|id like to|"
     r"let me|help me|give me|go ahead and|just|try to)\s+)+",
@@ -1531,7 +1531,11 @@ def run_voice_loop(push_to_talk: bool = False) -> None:
             return
 
 
-def run_gui(demo_first: bool = False) -> None:
+def run_gui(
+    demo_first: bool = False,
+    auto_listen: bool = False,
+    auto_command: str | None = None,
+) -> None:
     import gui.app as gui_app
 
     warm_up_pipeline_async()
@@ -1540,6 +1544,8 @@ def run_gui(demo_first: bool = False) -> None:
         text_handler=process_text_command,
         voice_available=is_voice_ready(),
         demo_first=demo_first,
+        auto_listen=auto_listen,
+        auto_command=auto_command,
     )
 
 
@@ -1550,9 +1556,16 @@ def main() -> None:
     parser.add_argument("--push-to-talk", action="store_true", help="with --voice: press Enter instead of the wake word")
     parser.add_argument("--json", action="store_true", help="with --text: print the raw JSON result")
     parser.add_argument("--demo", action="store_true", help="launch the GUI and run the first demo command")
+    parser.add_argument("--wake-daemon", action="store_true", help="run always-on 'Hello Liny' background wake daemon")
+    parser.add_argument("--auto-listen", action="store_true", help="launch GUI and start listening immediately")
+    parser.add_argument("--auto-command", help="launch GUI and run this command immediately")
     args = parser.parse_args()
 
-    if args.text:
+    if args.wake_daemon:
+        from execution.wake_daemon import run_wake_daemon
+
+        run_wake_daemon()
+    elif args.text:
         if args.json:
             print(json.dumps(process_text_command(args.text), indent=2))
         else:
@@ -1560,7 +1573,11 @@ def main() -> None:
     elif args.voice:
         run_voice_loop(push_to_talk=args.push_to_talk)
     else:
-        run_gui(demo_first=args.demo)
+        run_gui(
+            demo_first=args.demo,
+            auto_listen=args.auto_listen,
+            auto_command=args.auto_command,
+        )
 
 
 if __name__ == "__main__":

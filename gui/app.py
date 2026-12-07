@@ -747,6 +747,7 @@ def _build_qt_classes():
         result_ready = pyqtSignal(dict, bool)
         voice_level = pyqtSignal(float)
         voice_stage = pyqtSignal(str)
+        wake_ipc = pyqtSignal(dict)
 
     class ConfirmDialog(QDialog):
         """Simple confirmation modal for high-risk actions."""
@@ -1134,11 +1135,13 @@ def _build_qt_classes():
             start_handler: Callable[..., dict[str, Any]] | None = None,
             text_handler: Callable[[str], dict[str, Any]] | None = None,
             voice_available: bool | None = None,
+            enable_ipc: bool = False,
         ) -> None:
             super().__init__()
             self.start_handler = start_handler
             self.text_handler = text_handler or _default_text_pipeline
             self.voice_available = voice_available
+            self._enable_ipc = enable_ipc
 
             self.theme_name = "dark"
             self.language_mode = "auto"  # "auto" | "en" | "ar"
@@ -1156,6 +1159,7 @@ def _build_qt_classes():
             self._signals.result_ready.connect(self._on_async_result)
             self._signals.voice_level.connect(self._on_voice_level)
             self._signals.voice_stage.connect(self._on_voice_stage)
+            self._signals.wake_ipc.connect(self._on_wake_ipc)
 
             self.setWindowTitle("Voice Linux Assistant")
             self.resize(560, 770)
@@ -1163,6 +1167,14 @@ def _build_qt_classes():
 
             self._build_ui()
             self._apply_theme()
+
+            if self._enable_ipc:
+                try:
+                    from execution.wake_daemon import start_gui_ipc_server
+
+                    start_gui_ipc_server(lambda msg: self._signals.wake_ipc.emit(msg))
+                except Exception:
+                    pass
 
         def _build_ui(self) -> None:
             self.root = QWidget()
@@ -1603,6 +1615,13 @@ def _build_qt_classes():
         def _set_busy(self, busy: bool, listening: bool = False) -> None:
             self._is_busy = busy
             self._is_listening = busy and listening
+            if self._enable_ipc:
+                try:
+                    from execution.wake_daemon import set_gui_busy_flag
+
+                    set_gui_busy_flag(busy)
+                except Exception:
+                    pass
             self.run_btn.setEnabled(not busy)
             self.demo_btn.setEnabled(not busy)
             self.cmd_input.setEnabled(not busy)
@@ -1886,6 +1905,27 @@ def _build_qt_classes():
             result = confirmed_cmd if simulated else execute(confirmed_cmd)
             return self.render(result, run_executor=False, record_history=True)
 
+        def _on_wake_ipc(self, msg: dict[str, Any]) -> None:
+            """Handle 'Hello Liny' wake signal from background daemon: bring window to front & act."""
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            action = str(msg.get("action") or "listen")
+            if action == "run" and msg.get("text"):
+                self.run_command_text(str(msg["text"]))
+            elif not self._is_busy:
+                self.start_listening()
+
+        def closeEvent(self, event: Any) -> None:
+            if self._enable_ipc:
+                try:
+                    from execution.wake_daemon import cleanup_gui_ipc
+
+                    cleanup_gui_ipc()
+                except Exception:
+                    pass
+            super().closeEvent(event)
+
         def on_cancel(self, data: dict[str, Any]) -> dict[str, Any]:
             cancelled = {
                 **dict(data),
@@ -1928,6 +1968,7 @@ def create_app(
     start_handler: Callable[..., dict[str, Any]] | None = None,
     text_handler: Callable[[str], dict[str, Any]] | None = None,
     voice_available: bool | None = None,
+    enable_ipc: bool = False,
 ):
     global _qapp_instance, _window_instance
     _configure_qt_platform()
@@ -1937,6 +1978,7 @@ def create_app(
         start_handler=start_handler if start_handler is not None else _pending_start_handler,
         text_handler=text_handler if text_handler is not None else _pending_text_handler,
         voice_available=voice_available if voice_available is not None else _pending_voice_available,
+        enable_ipc=enable_ipc,
     )
     return _window_instance
 
@@ -1946,14 +1988,27 @@ def launch(
     text_handler: Callable[[str], dict[str, Any]] | None = None,
     voice_available: bool | None = None,
     demo_first: bool = False,
+    auto_listen: bool = False,
+    auto_command: str | None = None,
 ) -> None:
     win = create_app(
         start_handler=start_handler,
         text_handler=text_handler,
         voice_available=voice_available,
+        enable_ipc=True,
     )
     win.show()
-    if demo_first:
+    win.raise_()
+    win.activateWindow()
+    if auto_command:
+        from PyQt5.QtCore import QTimer
+
+        QTimer.singleShot(300, lambda cmd=auto_command: win.run_command_text(cmd))
+    elif auto_listen:
+        from PyQt5.QtCore import QTimer
+
+        QTimer.singleShot(300, win.start_listening)
+    elif demo_first:
         from PyQt5.QtCore import QTimer
 
         QTimer.singleShot(250, win.cycle_demo)

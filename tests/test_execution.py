@@ -911,3 +911,50 @@ def test_mixed_arabic_english_code_switching() -> None:
             notes_file.write_text(old_notes, encoding="utf-8")
         else:
             notes_file.unlink(missing_ok=True)
+
+
+def test_hello_liny_wake_detector_and_unix_ipc() -> None:
+    """Verify 'Hello Liny' / 'Hey Linux' phonetic wake detection, busy flag, and Unix socket IPC."""
+    import threading
+    import time
+    from execution.wake_daemon import (
+        cleanup_gui_ipc,
+        is_gui_busy,
+        is_hello_liny,
+        send_wake_ipc,
+        set_gui_busy_flag,
+        start_gui_ipc_server,
+    )
+
+    for phrase in ("Hello Liny", "hello lenny", "Hello Linny!", "Hey Liny", "Hey Linux", "هالو ليني"):
+        matched, tail = is_hello_liny(phrase)
+        assert matched is True and tail == "", (phrase, matched, tail)
+
+    # One-breath wake + command
+    matched_cmd, tail_cmd = is_hello_liny("Hello Liny, open firefox")
+    assert matched_cmd is True and tail_cmd == "open firefox", (matched_cmd, tail_cmd)
+
+    # Normal speech must NOT trigger wake word
+    for normal in ("open firefox", "what time is it", "hello everyone how are you", "check disk space"):
+        matched_no, _ = is_hello_liny(normal)
+        assert matched_no is False, normal
+
+    # Busy lock flag
+    set_gui_busy_flag(True)
+    assert is_gui_busy() is True
+    set_gui_busy_flag(False)
+    assert is_gui_busy() is False
+
+    # Real local Unix Domain Socket IPC delivery (Linux)
+    received: list[dict] = []
+    ev = threading.Event()
+    cleanup_gui_ipc()
+    try:
+        srv = start_gui_ipc_server(lambda msg: (received.append(msg), ev.set()))
+        if srv is not None:
+            time.sleep(0.08)
+            assert send_wake_ipc({"action": "listen"}) is True
+            assert ev.wait(timeout=1.5) is True
+            assert received == [{"action": "listen"}]
+    finally:
+        cleanup_gui_ipc()
