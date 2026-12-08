@@ -259,12 +259,13 @@ def _audio_int16_to_sr_audio(audio: Any):
 
 def _recognize_google_once(sr_audio: Any, lang: str) -> tuple[str, float, list[str]]:
     """
-    Query Google Web Speech ('ar-EG' or 'en-US') with show_all=True.
+    Query Google Web Speech ('ar-EG' or 'en-US') with show_all=True and a strict 4.5s timeout.
     Returns (best_transcript, confidence, all_alternatives). Returns ('', 0.0, []) on any error/offline.
     """
     import speech_recognition as sr
 
     r = sr.Recognizer()
+    r.operation_timeout = 4.5
     try:
         res = r.recognize_google(sr_audio, language=lang, show_all=True)
         if not isinstance(res, dict):
@@ -272,7 +273,12 @@ def _recognize_google_once(sr_audio: Any, lang: str) -> tuple[str, float, list[s
         alts = res.get("alternative") or []
         if not alts or not isinstance(alts, list):
             return "", 0.0, []
-        texts = [str(a.get("transcript") or "").strip() for a in alts if isinstance(a, dict) and a.get("transcript")]
+        texts = [
+            str(a.get("transcript") or "").replace("\u200e", "").replace("\u200f", "").strip()
+            for a in alts
+            if isinstance(a, dict) and a.get("transcript")
+        ]
+        texts = [t for t in texts if t]
         if not texts:
             return "", 0.0, []
         conf = float(alts[0].get("confidence") or 0.78)
@@ -298,6 +304,52 @@ def _pick_best_alternative(alts: list[str], default_text: str) -> str:
     except Exception:
         pass
     return default_text
+
+
+def select_auto_bilingual_transcript(
+    ar_txt: str,
+    ar_conf: float,
+    ar_alts: list[str],
+    en_txt: str,
+    en_conf: float,
+    en_alts: list[str],
+) -> str | None:
+    """
+    Pure decision function for Auto mode combining parallel ar-EG and en-US results.
+    Prevents mixed Latin-in-Arabic transliterations (e.g. 'open فويس نوت') from beating
+    clean English ('open voice note'), while ensuring real Egyptian Arabic wins cleanly.
+    """
+    if not ar_txt and not en_txt:
+        return None
+    if ar_txt and not en_txt:
+        return _pick_best_alternative(ar_alts, ar_txt)
+    if en_txt and not ar_txt:
+        return _pick_best_alternative(en_alts, en_txt)
+
+    best_ar = _pick_best_alternative(ar_alts, ar_txt)
+    best_en = _pick_best_alternative(en_alts, en_txt)
+
+    try:
+        from main import check_command
+
+        _, v_ar = check_command(best_ar)
+        _, v_en = check_command(best_en)
+        ar_valid = v_ar in ("ok", "blocked")
+        en_valid = v_en in ("ok", "blocked")
+        if ar_valid and not en_valid:
+            return best_ar
+        if en_valid and not ar_valid:
+            return best_en
+    except Exception:
+        pass
+
+    # If ar-EG echoed leading Latin words (e.g. 'open فويس نوت'), the speaker actually spoke English!
+    ar_starts_latin = bool(best_ar and best_ar[0].isascii() and best_ar[0].isalpha())
+    if ar_starts_latin and en_conf >= 0.70:
+        return best_en
+
+    # Pure Arabic text without Latin prefix strongly indicates real Arabic speech unless English is far higher
+    return best_en if en_conf >= ar_conf + 0.05 else best_ar
 
 
 def transcribe_hd_bilingual(audio: Any, language_mode: str = "auto") -> str | None:
@@ -335,31 +387,7 @@ def transcribe_hd_bilingual(audio: Any, language_mode: str = "auto") -> str | No
         ar_txt, ar_conf, ar_alts = f_ar.result()
         en_txt, en_conf, en_alts = f_en.result()
 
-    if not ar_txt and not en_txt:
-        return None
-    if ar_txt and not en_txt:
-        return _pick_best_alternative(ar_alts, ar_txt)
-    if en_txt and not ar_txt:
-        return _pick_best_alternative(en_alts, en_txt)
-
-    # Both returned text: prefer whichever parses cleanly as a command, then higher confidence
-    best_ar = _pick_best_alternative(ar_alts, ar_txt)
-    best_en = _pick_best_alternative(en_alts, en_txt)
-    try:
-        from main import check_command
-
-        _, v_ar = check_command(best_ar)
-        _, v_en = check_command(best_en)
-        ar_valid = v_ar in ("ok", "blocked")
-        en_valid = v_en in ("ok", "blocked")
-        if ar_valid and not en_valid:
-            return best_ar
-        if en_valid and not ar_valid:
-            return best_en
-    except Exception:
-        pass
-
-    return best_en if en_conf >= ar_conf + 0.04 else best_ar
+    return select_auto_bilingual_transcript(ar_txt, ar_conf, ar_alts, en_txt, en_conf, en_alts)
 
 
 def transcribe_fast_multilingual(audio: Any, language_mode: str = "auto") -> str | None:

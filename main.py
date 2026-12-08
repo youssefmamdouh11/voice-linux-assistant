@@ -408,6 +408,27 @@ def resolve_structured_command(raw_text: str) -> dict | None:
     if re.fullmatch(r"(?:open|launch|show)\s+(?:a\s+|the\s+|my\s+)?(?:folder|folders|directory)", low):
         return _make_parsed(raw_text, "open_folder", {"folder_name": "home"}, 0.94)
 
+    # 5b. Smart existing-file open ("open voice note" / "open demo" -> open_file if ~/<name>.txt exists!)
+    m_open_any = re.fullmatch(r"(?:open|show)\s+(?:the\s+|my\s+)?([a-z0-9_ .-]{2,40})", low)
+    if m_open_any:
+        raw_t = m_open_any.group(1).strip()
+        from execution.executor import ALLOWED_APPS as _ALLOWED_APP_KEYS
+
+        if (
+            raw_t not in ("documents", "downloads", "desktop", "pictures", "music", "videos", "home", "folder", "files")
+            and raw_t not in _KNOWN_WEBSITES
+            and raw_t not in _ALLOWED_APP_KEYS
+        ):
+            slug = re.sub(r"\s+", "_", raw_t)
+            candidates = [raw_t, f"{raw_t}.txt", slug, f"{slug}.txt"]
+            if slug in ("voice_note", "voice_notes"):
+                candidates.insert(0, "voice_notes.txt")
+            home_dir = Path.home()
+            for cand in candidates:
+                if "/" not in cand and "\\" not in cand and ".." not in cand:
+                    if (home_dir / cand).is_file():
+                        return _make_parsed(raw_text, "open_file", {"file_name": cand}, 0.94)
+
     # 5. Expanded Ubuntu Desktop apps (open or close, never hijacking folder commands)
     if not re.search(r"\b(?:folder|directory|file)\b", low):
         is_close = bool(re.search(r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b", low))
@@ -1210,7 +1231,7 @@ def capture_frames_with_meter(
     max_seconds: float = 25.0,
     pre_roll_ms: int = 360,
     calibration_ms: int = 150,
-    start_ms: int = 60,
+    start_ms: int = 90,
 ):
     """Collect one spoken command from 16 kHz mono int16 frames while streaming live voice levels."""
     import numpy as np
@@ -1351,6 +1372,9 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
         arr = arr.astype(np.float32)
     if arr.size < int(0.3 * 16000):
         return ""
+    # Skip pure background silence so STT never hallucinates random text when user stayed silent
+    if float(np.sqrt(np.mean(arr * arr))) < 0.003:
+        return ""
 
     # Fast HD bilingual path (parallel ar-EG / en-US ~0.5-1.3s) with seamless offline fallback
     try:
@@ -1381,12 +1405,20 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
             chosen_lang = "ar" if (ar_p >= en_p or (ar_p >= 0.14 and en_p < 0.78)) else "en"
 
         if chosen_lang == "en":
+            try:
+                from execution.fast_stt import transcribe_fast_en
+
+                en_fast, _, _ = transcribe_fast_en(arr)
+                if en_fast is not None:
+                    return clean_text(en_fast)
+            except Exception:
+                pass
             opts = whisper.DecodingOptions(
                 language="en",
                 fp16=False,
                 without_timestamps=True,
-                beam_size=3,
-                sample_len=120,
+                beam_size=2,
+                sample_len=96,
             )
             res = whisper.decode(model, mel, opts)
             if getattr(res, "no_speech_prob", 0.0) > 0.65:
@@ -1397,8 +1429,8 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
             "language": "ar",
             "fp16": False,
             "without_timestamps": True,
-            "beam_size": 3,
-            "sample_len": 140,
+            "beam_size": 2,
+            "sample_len": 96,
         }
         # Bilingual style prompt unlocks true Arabic+Latin code-switching cleanly on Whisper small
         if model_size != "base":
@@ -1692,7 +1724,7 @@ def main() -> None:
 
         ok = send_island_ipc({"action": "listen"})
         print("Dynamic Island triggered." if ok else "Dynamic Island is not running.")
-    elif args.island or (args.wake_daemon and not args.classic_wake and os.environ.get("DISPLAY")):
+    elif args.island:
         from gui.dynamic_island import launch_dynamic_island
 
         launch_dynamic_island()

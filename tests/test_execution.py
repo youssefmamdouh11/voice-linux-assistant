@@ -1114,3 +1114,48 @@ def test_real_open_egyptian_sentences_file_search_and_create_read_chain() -> Non
             target.write_text(old, encoding="utf-8")
         else:
             target.unlink(missing_ok=True)
+
+
+def test_auto_en_ar_bilingual_routing_silence_guard_and_existing_file_open() -> None:
+    """Verify Auto mode never confuses English/Arabic, silence guard works, and existing files open cleanly."""
+    import numpy as np
+    from execution.fast_stt import select_auto_bilingual_transcript
+    from main import _transcribe_multilingual, check_command
+
+    # 1. Auto selector prefers clean English over Latin-prefixed Arabic transliteration
+    picked_en = select_auto_bilingual_transcript(
+        "open فويس نوت", 0.80, ["open فويس نوت"],
+        "open voice note", 0.88, ["open voice note"],
+    )
+    assert picked_en == "open voice note"
+
+    # 2. Auto selector prefers valid Egyptian Arabic over English gibberish
+    picked_ar = select_auto_bilingual_transcript(
+        "اعمل ملف اسمه ديمو", 0.81, ["اعمل ملف اسمه ديمو"],
+        "its time enough", 0.82, ["its time enough"],
+    )
+    assert picked_ar == "اعمل ملف اسمه ديمو"
+
+    # 3. Single-winner cases
+    assert select_auto_bilingual_transcript("", 0.0, [], "open firefox", 0.95, ["open firefox"]) == "open firefox"
+    assert select_auto_bilingual_transcript("الساعة كام", 0.90, ["الساعة كام"], "", 0.0, []) == "الساعة كام"
+
+    # 4. Pure silence returns "" immediately (zero hallucinations)
+    silent_1s = np.zeros(16000, dtype=np.int16)
+    assert _transcribe_multilingual(silent_1s, language_mode="auto") == ""
+    assert _transcribe_multilingual(silent_1s, language_mode="en") == ""
+    assert _transcribe_multilingual(silent_1s, language_mode="ar") == ""
+
+    # 5. "open voice note" resolves to open_file (not open_folder) when ~/voice_notes.txt exists
+    vn = Path.home() / "voice_notes.txt"
+    existed = vn.exists()
+    old = vn.read_text(encoding="utf-8") if existed else None
+    try:
+        vn.write_text("hello test\n", encoding="utf-8")
+        p_vn, v_vn = check_command("open voice note")
+        assert v_vn == "ok" and p_vn["intent"] == "open_file" and p_vn["entities"].get("file_name") == "voice_notes.txt", p_vn
+    finally:
+        if existed and old is not None:
+            vn.write_text(old, encoding="utf-8")
+        else:
+            vn.unlink(missing_ok=True)

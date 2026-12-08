@@ -1153,7 +1153,7 @@ def _build_qt_classes():
             self.theme_name = "dark"
             self.language_mode = "auto"  # "auto" | "en" | "ar"
             self.safe_power_mode = True
-            self.tts_enabled = False
+            self.tts_enabled = True
             self.history: list[dict[str, Any]] = []
             self.stats = {"total": 0, "executed": 0, "blocked": 0, "failed": 0}
             self._demo_index = 0
@@ -1379,7 +1379,7 @@ def _build_qt_classes():
 
             self.tts_lbl = QLabel("Voice Reply")
             footer.addWidget(self.tts_lbl)
-            self.tts_toggle = SimpleSwitch(checked=False)
+            self.tts_toggle = SimpleSwitch(checked=True)
             self.tts_toggle.toggled.connect(self._on_tts_toggled)
             footer.addWidget(self.tts_toggle)
 
@@ -1822,7 +1822,13 @@ def _build_qt_classes():
                 self._append_history(payload)
 
             if self.tts_enabled:
-                reply = build_voice_reply_summary(payload)
+                reply = ""
+                try:
+                    from execution.voice_reply import build_spoken_reply
+
+                    reply, _ = build_spoken_reply(payload)
+                except Exception:
+                    reply = build_voice_reply_summary(payload)
                 if reply:
                     speak_async(reply)
 
