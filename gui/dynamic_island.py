@@ -12,10 +12,14 @@ Behavior:
      Dynamic Island pill (NO heavy full GUI window opens!).
   2. Plays a soft ascending Siri chime and reacts in real time to microphone loudness
      with a glowing Siri aurora orb + 17-bar live voice equalizer.
-  3. Transcribes offline (base.en ~1.1s / Egyptian Wav2Vec2 ONNX ~0.8s), validates
-     through all 6 OS Security layers, executes safely, and displays a compact
-     Executed / Blocked / Confirmation card right inside the Dynamic Island.
-  4. Auto-glides away cleanly after displaying the result (hovering pauses dismiss).
+  3. Transcribes with HD Bilingual Auto/EN/Ar STT (with seamless offline Whisper
+     fallback), validates through all 6 OS Security layers, executes safely, and
+     displays a compact Executed / Blocked / Confirmation card inside the island.
+  4. If a command is not understood (`failed`), keeps the island open and
+     automatically listens again (up to 3 retries, or tap × to stop) so the user
+     can immediately rephrase without repeating the wake word.
+  5. Auto-glides away cleanly after displaying a completed/blocked result (hovering
+     pauses dismiss, and a quick mic button lets the user speak again anytime).
 - Pauses wake listening gracefully whenever the full GUI window owns the microphone.
 - Headless-import safe: never instantiates QApplication on import so pytest stays clean.
 """
@@ -36,17 +40,18 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 ISLAND_SOCKET_PATH = "/tmp/voice_linux_island.sock"
 ISLAND_PID_PATH = "/tmp/voice_linux_island.pid"
+MAX_FAILED_RETRIES = 3
 
 # Pill dimensions (width, height) per visual state
 ISLAND_SIZES: dict[str, tuple[int, int]] = {
-    "listening": (408, 60),
-    "transcribing": (368, 60),
-    "processing": (368, 60),
-    "executed": (468, 96),
-    "blocked_security": (488, 104),
-    "failed": (456, 94),
-    "cancelled": (380, 74),
-    "needs_confirmation": (488, 134),
+    "listening": (434, 60),
+    "transcribing": (396, 60),
+    "processing": (396, 60),
+    "executed": (488, 96),
+    "blocked_security": (508, 104),
+    "failed": (516, 102),
+    "cancelled": (404, 74),
+    "needs_confirmation": (508, 134),
 }
 
 ISLAND_ACCENTS: dict[str, tuple[str, str]] = {
@@ -95,6 +100,22 @@ def compute_siri_bars(level: float, phase: float, bar_count: int = 17) -> list[f
             h = 0.12 + lvl * 0.88 * bell * wave
             bars.append(max(0.08, min(1.0, h)))
     return bars
+
+
+def should_retry_island_listen(
+    status: str,
+    failed_count: int,
+    max_retries: int = MAX_FAILED_RETRIES,
+    silent: bool = False,
+) -> bool:
+    """
+    Decide whether the Dynamic Island should stay open and automatically listen
+    again after a command result so the user can rephrase without re-waking.
+    Only retries on status == 'failed' up to max_retries consecutive attempts.
+    """
+    if silent:
+        return False
+    return str(status or "") == "failed" and 0 <= int(failed_count) < int(max_retries)
 
 
 def format_island_result(data: dict[str, Any]) -> tuple[str, str, str]:
@@ -313,6 +334,7 @@ def _build_island_qt_classes():
         _sig_level = pyqtSignal(float)
         _sig_stage = pyqtSignal(str)
         _sig_done = pyqtSignal(dict)
+        _sig_retry_listen = pyqtSignal()
 
         def __init__(self, language_mode: str = "auto") -> None:
             super().__init__()
@@ -323,6 +345,9 @@ def _build_island_qt_classes():
             self._smooth_level = 0.0
             self._phase = 0.0
             self._is_busy = False
+            self._retry_pending = False
+            self._dismissed = False
+            self._consecutive_failed = 0
             self._hovered = False
             self._pending_confirm: dict[str, Any] | None = None
             self._stop_event: threading.Event | None = None
@@ -353,6 +378,7 @@ def _build_island_qt_classes():
             self._sig_level.connect(self._on_mic_level)
             self._sig_stage.connect(self._on_stage)
             self._sig_done.connect(self._on_command_done)
+            self._sig_retry_listen.connect(self._on_retry_listen)
 
             # Pre-position cleanly at top center and start hidden
             x, y, w, h = island_geometry_for_state("listening", self._screen_width())
@@ -407,9 +433,21 @@ def _build_island_qt_classes():
             self.result_box.setVisible(False)
             top_row.addWidget(self.result_box, 1)
 
-            # Right mini controls: Language toggle + Open full GUI + Dismiss
+            # Right mini controls: Mic + Language toggle + Voice reply + Open full GUI + Dismiss
             ctrl_col = QHBoxLayout()
             ctrl_col.setSpacing(5)
+
+            self.mic_btn = QPushButton("🎤", self)
+            self.mic_btn.setFixedSize(24, 24)
+            self.mic_btn.setCursor(QCursor(Qt.PointingHandCursor))
+            self.mic_btn.setToolTip("Speak a command now")
+            self.mic_btn.setStyleSheet(
+                "QPushButton { background: rgba(56,189,248,0.22); color: #7dd3fc; "
+                "border: 1px solid rgba(56,189,248,0.45); border-radius: 12px; font-size: 8.6pt; }"
+                "QPushButton:hover { background: rgba(56,189,248,0.45); color: #ffffff; }"
+            )
+            self.mic_btn.clicked.connect(self._on_mic_btn_clicked)
+            ctrl_col.addWidget(self.mic_btn)
 
             self.lang_btn = QPushButton(self._lang_label(), self)
             self.lang_btn.setFixedSize(42, 24)
@@ -570,7 +608,12 @@ def _build_island_qt_classes():
 
         def leaveEvent(self, _event: Any) -> None:
             self._hovered = False
-            if not self._is_busy and self._pending_confirm is None and self.isVisible():
+            if (
+                not self._is_busy
+                and not self._retry_pending
+                and self._pending_confirm is None
+                and self.isVisible()
+            ):
                 self._hide_timer.start(2200)
 
         def _tick_visuals(self) -> None:
@@ -601,6 +644,9 @@ def _build_island_qt_classes():
                 self._anim_timer.start()
 
         def _dismiss_now(self) -> None:
+            self._dismissed = True
+            self._retry_pending = False
+            self._consecutive_failed = 0
             if self._stop_event is not None:
                 self._stop_event.set()
             self._pending_confirm = None
@@ -608,16 +654,40 @@ def _build_island_qt_classes():
             self._anim_timer.stop()
             self.hide()
             try:
+                from execution.voice_reply import stop_human_reply
+                stop_human_reply()
+            except Exception:
+                pass
+            try:
                 from execution.wake_daemon import set_gui_busy_flag
                 set_gui_busy_flag(False)
             except Exception:
                 pass
 
         def _auto_hide_if_idle(self) -> None:
-            if self._hovered or self._is_busy or self._pending_confirm is not None:
+            if (
+                self._hovered
+                or self._is_busy
+                or self._retry_pending
+                or self._pending_confirm is not None
+            ):
                 return
             self._anim_timer.stop()
             self.hide()
+
+        def _on_mic_btn_clicked(self) -> None:
+            """Let the user tap the mic button anytime to speak or rephrase immediately."""
+            if self._is_busy:
+                return
+            try:
+                from execution.voice_reply import stop_human_reply
+                stop_human_reply()
+            except Exception:
+                pass
+            self._dismissed = False
+            self._retry_pending = False
+            self._consecutive_failed = 0
+            self._start_voice_in_island(is_retry=False)
 
         def _open_full_gui(self) -> None:
             """Launch the full Voice Linux Assistant desktop GUI on demand."""
@@ -633,6 +703,9 @@ def _build_island_qt_classes():
         def _handle_wake_event(self, payload: dict[str, Any]) -> None:
             if self._is_busy:
                 return
+            self._dismissed = False
+            self._retry_pending = False
+            self._consecutive_failed = 0
             action = str(payload.get("action") or "listen")
             if action == "demo_state":
                 # Helper hook for visual verification / screenshots (silent)
@@ -642,27 +715,48 @@ def _build_island_qt_classes():
                 else:
                     self._enter_listening_visual(demo_level=float(payload.get("level", 0.62)))
                 return
+            if action == "demo_retry":
+                # Visual verification helper for failed -> auto-retry listening card
+                self._hide_timer.stop()
+                self._pending_confirm = None
+                self.confirm_row.setVisible(False)
+                self.wave_box.setVisible(False)
+                self.result_box.setVisible(True)
+                self.badge_lbl.setText("NOT UNDERSTOOD • RETRY 1/3")
+                self.badge_lbl.setStyleSheet("color: #f87171; font-size: 8.2pt; font-weight: 700; letter-spacing: 0.4px;")
+                self.headline_lbl.setText("Listening again — speak now...")
+                self.detail_lbl.setText(str(payload.get("detail") or "Rephrase your command — or tap ×"))
+                self.detail_lbl.setVisible(True)
+                self._show_island("failed")
+                return
 
             if action == "run" and payload.get("text"):
                 self._run_text_in_island(str(payload["text"]))
                 return
 
-            self._start_voice_in_island()
+            self._start_voice_in_island(is_retry=False)
 
-        def _enter_listening_visual(self, demo_level: float = 0.0) -> None:
+        def _enter_listening_visual(self, demo_level: float = 0.0, status_text: str = "Listening...") -> None:
             self._pending_confirm = None
             self.result_box.setVisible(False)
             self.confirm_row.setVisible(False)
             self.wave_box.setVisible(True)
-            self.status_lbl.setText("Listening...")
+            self.status_lbl.setText(status_text)
             self._target_level = demo_level
             self._smooth_level = demo_level
             self._show_island("listening")
 
-        def _start_voice_in_island(self) -> None:
+        def _start_voice_in_island(self, is_retry: bool = False) -> None:
+            self._dismissed = False
+            self._retry_pending = False
             self._is_busy = True
             self._stop_event = threading.Event()
-            self._enter_listening_visual(demo_level=0.0)
+            label = (
+                f"Retry {self._consecutive_failed}/{MAX_FAILED_RETRIES}..."
+                if is_retry and self._consecutive_failed > 0
+                else "Listening..."
+            )
+            self._enter_listening_visual(demo_level=0.0, status_text=label)
 
             from execution.wake_daemon import set_gui_busy_flag
             set_gui_busy_flag(True)
@@ -732,8 +826,45 @@ def _build_island_qt_classes():
         def _on_command_done(self, data: dict[str, Any]) -> None:
             self._is_busy = False
             self._target_level = 0.0
+            if self._dismissed:
+                self._retry_pending = False
+                self._consecutive_failed = 0
+                return
+
             status = str(data.get("status") or "failed")
+            silent = bool(data.get("_silent"))
             badge, headline, detail = format_island_result(data)
+
+            # Continuous Retry-Listening on 'failed': keep Dynamic Island open & listen again
+            # so the user can smoothly rephrase without repeating "Hey Liny"!
+            if should_retry_island_listen(status, self._consecutive_failed, MAX_FAILED_RETRIES, silent=silent):
+                self._consecutive_failed += 1
+                self._pending_confirm = None
+                self.confirm_row.setVisible(False)
+                self.wave_box.setVisible(False)
+                self.result_box.setVisible(True)
+                self._hide_timer.stop()
+
+                c1_hex, _ = ISLAND_ACCENTS["failed"]
+                self.badge_lbl.setText(f"NOT UNDERSTOOD • RETRY {self._consecutive_failed}/{MAX_FAILED_RETRIES}")
+                self.badge_lbl.setStyleSheet(f"color: {c1_hex}; font-size: 8.2pt; font-weight: 700; letter-spacing: 0.4px;")
+                self.headline_lbl.setText("Listening again — speak now...")
+                heard_txt = str(data.get("text") or "").strip()
+                if len(heard_txt) > 26:
+                    heard_txt = heard_txt[:23] + "..."
+                retry_detail = f'Heard "{heard_txt}" — rephrase or ×' if heard_txt else "Rephrase your command — or tap ×"
+                self.detail_lbl.setText(retry_detail)
+                self.detail_lbl.setVisible(True)
+                self._show_island("failed")
+                self._schedule_retry_listen(data)
+                return
+
+            # Terminal state (executed / blocked_security / needs_confirmation / cancelled / retries exhausted)
+            self._consecutive_failed = 0
+            self._retry_pending = False
+
+            if status == "failed" and not silent:
+                headline = "Didn't catch that. Say 'Hey Liny' or tap 🎤."
 
             c1_hex, _ = ISLAND_ACCENTS.get(status, ("#38bdf8", "#818cf8"))
             self.badge_lbl.setText(badge.upper())
@@ -761,6 +892,55 @@ def _build_island_qt_classes():
             dismiss_ms = 4800 if status == "blocked_security" else 3600
             if not self._hovered:
                 self._hide_timer.start(dismiss_ms)
+
+        def _schedule_retry_listen(self, failed_data: dict[str, Any]) -> None:
+            """Wait for voice reply (if enabled) + brief buffer, then automatically reopen the mic."""
+            self._retry_pending = True
+            try:
+                from execution.wake_daemon import set_gui_busy_flag
+                set_gui_busy_flag(True)
+            except Exception:
+                pass
+
+            speak_enabled = self._voice_reply_enabled
+
+            def _wait_and_retry() -> None:
+                try:
+                    if speak_enabled:
+                        from execution.voice_reply import build_spoken_reply, speak_human_reply
+
+                        reply_txt, is_ar = build_spoken_reply(failed_data)
+                        if reply_txt and not self._dismissed and not self._daemon_stop.is_set():
+                            # Blocking playback with hold_mic_lock=False because retry flow already holds busy lock!
+                            speak_human_reply(reply_txt, is_arabic=is_ar, blocking=True, hold_mic_lock=False)
+                        tail_s = 0.25
+                    else:
+                        tail_s = 1.0
+
+                    deadline = time.monotonic() + tail_s
+                    while time.monotonic() < deadline:
+                        if self._dismissed or self._daemon_stop.is_set():
+                            return
+                        time.sleep(0.05)
+
+                    if not self._dismissed and not self._daemon_stop.is_set():
+                        self._sig_retry_listen.emit()
+                except Exception:
+                    if not self._dismissed and not self._daemon_stop.is_set():
+                        self._sig_retry_listen.emit()
+
+            threading.Thread(target=_wait_and_retry, daemon=True).start()
+
+        def _on_retry_listen(self) -> None:
+            if self._dismissed or self._is_busy or not self._retry_pending:
+                self._retry_pending = False
+                try:
+                    from execution.wake_daemon import set_gui_busy_flag
+                    set_gui_busy_flag(False)
+                except Exception:
+                    pass
+                return
+            self._start_voice_in_island(is_retry=True)
 
         def _speak_result_if_enabled(self, data: dict[str, Any]) -> None:
             if not self._voice_reply_enabled or data.get("_silent"):
@@ -867,7 +1047,7 @@ def _build_island_qt_classes():
             wake_logger.info("Dynamic Island ready! Say 'Hey Liny', 'Hello Liny', or 'Hey Linux' anytime.")
 
             while not self._daemon_stop.is_set():
-                if self._is_busy or is_gui_busy():
+                if self._is_busy or self._retry_pending or is_gui_busy():
                     time.sleep(0.25)
                     continue
                 try:
@@ -875,7 +1055,7 @@ def _build_island_qt_classes():
                     if audio is None or audio.size == 0:
                         time.sleep(0.10)
                         continue
-                    if self._is_busy or is_gui_busy():
+                    if self._is_busy or self._retry_pending or is_gui_busy():
                         continue
                     heard = _decode_wake_clip(model, audio)
                     if not heard:
@@ -888,9 +1068,9 @@ def _build_island_qt_classes():
                             self._sig_wake.emit({"action": "run", "text": trailing})
                         else:
                             self._sig_wake.emit({"action": "listen"})
-                        # Wait cleanly until island finishes its voice command
+                        # Wait cleanly until island finishes its voice command (including any failed retries)
                         time.sleep(1.0)
-                        while (self._is_busy or is_gui_busy()) and not self._daemon_stop.is_set():
+                        while (self._is_busy or self._retry_pending or is_gui_busy()) and not self._daemon_stop.is_set():
                             time.sleep(0.25)
                 except Exception:
                     wake_logger.exception("Dynamic Island wake loop error")

@@ -1729,9 +1729,14 @@ def main() -> None:
 
         launch_dynamic_island()
     elif args.wake_daemon:
-        from execution.wake_daemon import run_wake_daemon
+        if not args.classic_wake and os.environ.get("DISPLAY"):
+            from gui.dynamic_island import launch_dynamic_island
 
-        run_wake_daemon()
+            launch_dynamic_island()
+        else:
+            from execution.wake_daemon import run_wake_daemon
+
+            run_wake_daemon()
     elif args.text:
         if args.json:
             print(json.dumps(process_text_command(args.text), indent=2))

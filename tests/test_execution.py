@@ -984,13 +984,28 @@ def test_fast_stt_ctc_decoder_and_egyptian_ctc_fixups() -> None:
 
 
 def test_dynamic_island_geometry_siri_bars_and_formatting() -> None:
-    """Verify headless-safe Dynamic Island geometry, voice-reactive Siri bars, and card formatting."""
+    """Verify headless-safe Dynamic Island geometry, voice-reactive Siri bars, retry logic, and card formatting."""
     from execution.wake_daemon import is_hello_liny
-    from gui.dynamic_island import compute_siri_bars, format_island_result, island_geometry_for_state
+    from gui.dynamic_island import (
+        MAX_FAILED_RETRIES,
+        compute_siri_bars,
+        format_island_result,
+        island_geometry_for_state,
+        should_retry_island_listen,
+    )
 
     # 'hey leny' variant matches cleanly
     matched, tail = is_hello_liny("hey leny")
     assert matched is True and tail == ""
+
+    # Continuous retry-listening on failed (up to MAX_FAILED_RETRIES), never on executed/blocked/confirm/silent
+    assert MAX_FAILED_RETRIES == 3
+    for attempt in range(MAX_FAILED_RETRIES):
+        assert should_retry_island_listen("failed", attempt) is True
+    assert should_retry_island_listen("failed", MAX_FAILED_RETRIES) is False
+    assert should_retry_island_listen("failed", 0, silent=True) is False
+    for terminal in ("executed", "blocked_security", "needs_confirmation", "cancelled"):
+        assert should_retry_island_listen(terminal, 0) is False
 
     # Top-center pill geometry across states
     x, y, w, h = island_geometry_for_state("listening", screen_width=1920, top_margin=34)

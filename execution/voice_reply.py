@@ -371,6 +371,18 @@ def _speak_espeak_fallback(text: str, is_arabic: bool, blocking: bool = False) -
     return False
 
 
+def stop_human_reply() -> None:
+    """Stop any currently playing TTS audio subprocess immediately."""
+    global _ACTIVE_PROC
+    with _PLAY_LOCK:
+        if _ACTIVE_PROC is not None and _ACTIVE_PROC.poll() is None:
+            try:
+                _ACTIVE_PROC.terminate()
+            except Exception:
+                pass
+        _ACTIVE_PROC = None
+
+
 def speak_human_reply(text: str, *, is_arabic: bool | None = None, blocking: bool = False, hold_mic_lock: bool = True) -> bool:
     """
     Speak a reply in the most human voice available:
