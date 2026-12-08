@@ -428,6 +428,13 @@ def speak_async(message: str) -> bool:
     clean = " ".join(str(message or "").split())[:180]
     if not clean:
         return False
+    try:
+        from execution.voice_reply import speak_human_reply
+
+        if speak_human_reply(clean, is_arabic=_text_has_arabic(clean), blocking=False, hold_mic_lock=True):
+            return True
+    except Exception:
+        pass
     is_ar = _text_has_arabic(clean)
     if is_ar:
         espeak = shutil.which("espeak-ng")

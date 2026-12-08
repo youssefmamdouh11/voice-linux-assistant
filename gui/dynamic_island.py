@@ -318,6 +318,7 @@ def _build_island_qt_classes():
             super().__init__()
             self._state = "listening"
             self._language_mode = language_mode
+            self._voice_reply_enabled = True
             self._target_level = 0.0
             self._smooth_level = 0.0
             self._phase = 0.0
@@ -422,6 +423,18 @@ def _build_island_qt_classes():
             self.lang_btn.clicked.connect(self._cycle_language)
             ctrl_col.addWidget(self.lang_btn)
 
+            self.voice_btn = QPushButton("🔊", self)
+            self.voice_btn.setFixedSize(24, 24)
+            self.voice_btn.setCursor(QCursor(Qt.PointingHandCursor))
+            self.voice_btn.setToolTip("Toggle human voice reply (ElevenLabs / Neural TTS)")
+            self.voice_btn.setStyleSheet(
+                "QPushButton { background: rgba(16,185,129,0.22); color: #6ee7b7; "
+                "border: 1px solid rgba(52,211,153,0.45); border-radius: 12px; font-size: 8.8pt; }"
+                "QPushButton:hover { background: rgba(16,185,129,0.40); color: #ffffff; }"
+            )
+            self.voice_btn.clicked.connect(self._toggle_voice_reply)
+            ctrl_col.addWidget(self.voice_btn)
+
             self.expand_btn = QPushButton("↗", self)
             self.expand_btn.setFixedSize(24, 24)
             self.expand_btn.setCursor(QCursor(Qt.PointingHandCursor))
@@ -489,6 +502,23 @@ def _build_island_qt_classes():
             idx = (order.index(self._language_mode) + 1) % len(order) if self._language_mode in order else 0
             self._language_mode = order[idx]
             self.lang_btn.setText(self._lang_label())
+
+        def _toggle_voice_reply(self) -> None:
+            self._voice_reply_enabled = not self._voice_reply_enabled
+            if self._voice_reply_enabled:
+                self.voice_btn.setText("🔊")
+                self.voice_btn.setStyleSheet(
+                    "QPushButton { background: rgba(16,185,129,0.22); color: #6ee7b7; "
+                    "border: 1px solid rgba(52,211,153,0.45); border-radius: 12px; font-size: 8.8pt; }"
+                    "QPushButton:hover { background: rgba(16,185,129,0.40); color: #ffffff; }"
+                )
+            else:
+                self.voice_btn.setText("🔇")
+                self.voice_btn.setStyleSheet(
+                    "QPushButton { background: rgba(255,255,255,0.08); color: #94a3b8; "
+                    "border: none; border-radius: 12px; font-size: 8.8pt; }"
+                    "QPushButton:hover { background: rgba(255,255,255,0.18); color: #ffffff; }"
+                )
 
         def _morph_to(self, state: str, animate: bool = True) -> None:
             self._state = state
@@ -605,10 +635,10 @@ def _build_island_qt_classes():
                 return
             action = str(payload.get("action") or "listen")
             if action == "demo_state":
-                # Helper hook for visual verification / screenshots
+                # Helper hook for visual verification / screenshots (silent)
                 demo_res = payload.get("result")
                 if isinstance(demo_res, dict):
-                    self._on_command_done(demo_res)
+                    self._on_command_done({**demo_res, "_silent": True})
                 else:
                     self._enter_listening_visual(demo_level=float(payload.get("level", 0.62)))
                 return
@@ -719,16 +749,30 @@ def _build_island_qt_classes():
                 self._pending_confirm = dict(data)
                 self.confirm_row.setVisible(True)
                 self._show_island("needs_confirmation")
+                self._speak_result_if_enabled(data)
                 return
 
             self._pending_confirm = None
             self.confirm_row.setVisible(False)
             self._show_island(status if status in ISLAND_SIZES else "failed")
+            self._speak_result_if_enabled(data)
 
             # Auto-dismiss smoothly after showing feedback
             dismiss_ms = 4800 if status == "blocked_security" else 3600
             if not self._hovered:
                 self._hide_timer.start(dismiss_ms)
+
+        def _speak_result_if_enabled(self, data: dict[str, Any]) -> None:
+            if not self._voice_reply_enabled or data.get("_silent"):
+                return
+            try:
+                from execution.voice_reply import build_spoken_reply, speak_human_reply
+
+                reply_txt, is_ar = build_spoken_reply(data)
+                if reply_txt:
+                    speak_human_reply(reply_txt, is_arabic=is_ar, blocking=False, hold_mic_lock=True)
+            except Exception:
+                pass
 
         def _on_confirm_clicked(self) -> None:
             data = self._pending_confirm

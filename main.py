@@ -168,7 +168,85 @@ def normalize_spoken_text(raw_text: str) -> str:
     if re.search(r"\b(?:volume|sound|audio|percent)\b", text, re.IGNORECASE):
         for word, digits in _SPOKEN_WORD_NUMBERS.items():
             text = re.sub(rf"\b{re.escape(word)}\b", digits, text, flags=re.IGNORECASE)
+    text = _predict_english_tokens(text)
     return text
+
+
+_EN_PREDICTIVE_VOCAB: tuple[str, ...] = (
+    # Verbs
+    "open", "close", "launch", "start", "search", "google", "create", "make",
+    "delete", "remove", "read", "write", "append", "copy", "move", "list",
+    "check", "show", "mute", "unmute", "lock", "shutdown", "reboot", "restart",
+    # Apps, Sites & OS Nouns
+    "firefox", "browser", "terminal", "calculator", "gedit", "notepad", "nautilus",
+    "settings", "calendar", "libreoffice", "thunderbird", "rhythmbox", "shotwell",
+    "youtube", "github", "wikipedia", "chatgpt", "whatsapp", "facebook",
+    "volume", "sound", "memory", "disk", "storage", "screenshot", "uptime",
+    "time", "folder", "directory", "file", "files", "documents", "downloads",
+    "desktop", "pictures", "music", "videos", "screen", "louder", "quieter",
+)
+
+_EN_NO_FUZZY_WORDS: frozenset[str] = frozenset({
+    "chrome", "spotify", "bash", "sudo", "chmod", "curl", "wget", "everything",
+    "weather", "today", "tomorrow", "hello", "world", "please", "thank", "thanks",
+    "what", "where", "when", "that", "this", "with", "from", "have", "want", "need",
+    "some", "more", "very", "good", "nice", "fine", "okay", "about", "there", "here",
+    "notes", "note", "demo", "test", "report", "project", "youssef", "linux", "helwan",
+    "percent", "space", "usage", "address", "system", "monitor", "computer", "laptop",
+    "browse", "internet", "writer", "calc", "impress", "disks", "cheese", "evince",
+    "totem", "drive", "hard", "full", "watch", "movie", "shell", "math", "quiet",
+    "loud", "back", "turn", "bring", "give", "right", "tell", "clock", "says",
+})
+
+_EN_PAYLOAD_STOP_MARKERS: frozenset[str] = frozenset({
+    "for", "about", "write", "saying", "containing", "named", "called",
+})
+
+
+def _predict_english_tokens(text: str) -> str:
+    """
+    Predictively repair close-letter English command tokens (e.g. 'serch' -> 'search',
+    'opan' -> 'open', 'cloce' -> 'close', 'firefoks' -> 'firefox', 'screnshot' -> 'screenshot',
+    'memry' -> 'memory', 'volum' -> 'volume') without ever touching user payloads, filenames,
+    or blocked security keywords.
+    """
+    if not text or has_arabic(text):
+        return text
+    tokens = text.split()
+    out: list[str] = []
+    in_payload = False
+    for tok in tokens:
+        low_tok = tok.lower().strip(".,!?;:\"'")
+        if in_payload:
+            out.append(tok)
+            continue
+        if low_tok in _EN_PAYLOAD_STOP_MARKERS:
+            in_payload = True
+            out.append(tok)
+            continue
+        # Never touch filenames with extensions, paths, URLs, digits, or protected words
+        if (
+            "." in tok
+            or "/" in tok
+            or "\\" in tok
+            or any(ch.isdigit() for ch in tok)
+            or not low_tok.isalpha()
+            or len(low_tok) < 4
+            or low_tok in _EN_NO_FUZZY_WORDS
+            or low_tok in _EN_PREDICTIVE_VOCAB
+        ):
+            out.append(tok)
+            continue
+        # Stricter cutoff for short 4-letter tokens so normal English words aren't over-corrected
+        cutoff = 0.78 if len(low_tok) >= 5 else 0.75
+        m = difflib.get_close_matches(low_tok, _EN_PREDICTIVE_VOCAB, n=1, cutoff=cutoff)
+        if m and m[0][0] == low_tok[0]:
+            out.append(m[0])
+        elif m and len(low_tok) >= 6 and difflib.SequenceMatcher(None, low_tok, m[0]).ratio() >= 0.80:
+            out.append(m[0])
+        else:
+            out.append(tok)
+    return " ".join(out)
 
 
 def _ensure_filename(raw_name: str) -> str:
@@ -1584,9 +1662,21 @@ def main() -> None:
     parser.add_argument("--island-trigger", action="store_true", help="trigger the running Dynamic Island to listen now")
     parser.add_argument("--wake-daemon", action="store_true", help="run always-on 'Hey Liny' background wake daemon (Dynamic Island when desktop DISPLAY is active)")
     parser.add_argument("--classic-wake", action="store_true", help="with --wake-daemon: open full GUI instead of Dynamic Island")
+    parser.add_argument("--set-elevenlabs-key", help="save ElevenLabs API key locally (~/.config/voice-linux-assistant/elevenlabs.json)")
+    parser.add_argument("--voice-id", help="optional ElevenLabs voice ID to pair with --set-elevenlabs-key")
     parser.add_argument("--auto-listen", action="store_true", help="launch GUI and start listening immediately")
     parser.add_argument("--auto-command", help="launch GUI and run this command immediately")
     args = parser.parse_args()
+
+    if args.set_elevenlabs_key:
+        from execution.voice_reply import DEFAULT_ELEVENLABS_VOICE_ID, save_elevenlabs_config
+
+        saved = save_elevenlabs_config(
+            args.set_elevenlabs_key,
+            voice_id=args.voice_id or DEFAULT_ELEVENLABS_VOICE_ID,
+        )
+        print(f"Saved ElevenLabs voice settings securely to {saved} (0600).")
+        return
 
     if args.island_trigger:
         from gui.dynamic_island import send_island_ipc

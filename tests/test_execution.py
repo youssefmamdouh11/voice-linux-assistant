@@ -1023,3 +1023,66 @@ def test_dynamic_island_geometry_siri_bars_and_formatting() -> None:
         "text": "delete file notes.txt", "intent": "delete_file", "status": "needs_confirmation", "entities": {},
     })
     assert "Confirmation" in b_cf and "notes.txt" in h_cf
+
+
+def test_predictive_arabic_english_fuzzy_and_human_voice_reply(tmp_path, monkeypatch) -> None:
+    """Verify Arabic verb conjugations ('تبحث'), close-letter Ar/EN prediction, and ElevenLabs/human reply builder."""
+    from execution import voice_reply
+    from main import check_command, process_text_command
+
+    # 1. Arabic conjugated verbs + close-letter typos predict the right intent cleanly
+    for phrase, expected_intent in (
+        ("تبحث في جوجل عن لينكس", "open_app"),
+        ("بتبحث في يوتيوب عن بايثون", "open_app"),
+        ("ابحس في جوجل عن مصر", "open_app"),
+        ("تفتح فايرفوكس", "open_app"),
+        ("افنح يوتوب", "open_app"),
+        ("تقفل فايرفوكس", "close_app"),
+        ("السعه كام", "show_time"),
+        ("الرمات", "memory_usage"),
+        ("تعلي الصوت", "volume_up"),
+        ("توطي الصوت", "volume_down"),
+    ):
+        parsed, verdict = check_command(phrase)
+        assert verdict == "ok" and parsed["intent"] == expected_intent, (phrase, parsed)
+
+    # Confirm search payload was NOT corrupted by fuzzy token repair
+    p_search, v_search = check_command("تبحث في جوجل عن نظم التشغيل")
+    assert v_search == "ok" and p_search["entities"].get("query") == "نظم التشغيل"
+
+    # 2. English close-letter typos predict the right intent cleanly
+    for phrase, expected_intent in (
+        ("serch youtube for python", "open_app"),
+        ("opan firefoks", "open_app"),
+        ("cloce termnal", "close_app"),
+        ("screnshot", "screenshot"),
+        ("chekc memry", "memory_usage"),
+        ("volum 60", "adjust_volume"),
+    ):
+        parsed, verdict = check_command(phrase)
+        assert verdict == "ok" and parsed["intent"] == expected_intent, (phrase, parsed)
+
+    # 3. Safety & non-command integrity MUST remain untouched
+    assert process_text_command("open chrome")["status"] == "blocked_security"
+    assert process_text_command("تفتح كروم")["status"] == "blocked_security"
+    p_w, v_w = check_command("what is the weather today")
+    assert v_w == "failed" and p_w["intent"] == "unknown"
+
+    # 4. Human voice reply builder (bilingual Arabic + English) & ElevenLabs config persistence
+    ar_txt, is_ar = voice_reply.build_spoken_reply({
+        "text": "افتح يوتيوب", "intent": "open_app", "status": "executed",
+        "entities": {"app_name": "firefox", "url": "https://www.youtube.com"},
+    })
+    assert is_ar is True and "يوتيوب" in ar_txt
+
+    en_blk, is_ar_blk = voice_reply.build_spoken_reply({
+        "text": "delete everything", "intent": "unknown", "status": "blocked_security", "entities": {},
+    })
+    assert is_ar_blk is False and "security" in en_blk.lower()
+
+    monkeypatch.setattr(voice_reply, "CONFIG_PATH", tmp_path / "elevenlabs.json")
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    voice_reply.save_elevenlabs_config("test_key_123", voice_id="voice_abc")
+    loaded = voice_reply.load_elevenlabs_config()
+    assert loaded["api_key"] == "test_key_123" and loaded["voice_id"] == "voice_abc"
+    assert voice_reply.active_voice_provider() == "elevenlabs"

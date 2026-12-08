@@ -272,6 +272,100 @@ _AR_FILLER_STRIP_RE = re.compile(
 _AR_SUFFIX_STRIP_RE = re.compile(r"\s+(?:لو\s+سمحت|من\s+فضلك|دلوقتي|بسرعه|يا\s+\S+|شكرا|بليز)$")
 
 
+# Conjugated Egyptian & MSA verb normalizations -> canonical imperative command verbs
+_AR_VERB_CONJUGATIONS: tuple[tuple[str, str], ...] = (
+    # Search verbs ("تبحث" / "نبحث" / "بتبحث" / "تدور" / "بدور" -> "ابحث")
+    (r"(?<!\w)(?:تبحث(?:لي)?|نبحث(?:لي)?|يبحث(?:لي)?|ببحث(?:لي)?|بتبحث(?:لي)?|بحث(?:لي)?|ابحثي(?:لي)?|تدور(?:لي)?|بدور(?:لي)?|ندور(?:لي)?|بت?دور(?:لي)?)(?!\w)", "ابحث"),
+    # Open verbs ("تفتح" / "بفتح" / "تشغل" -> "افتح")
+    (r"(?<!\w)(?:تفتح(?:لي)?|نفتح(?:لي)?|يفتح(?:لي)?|بفتح(?:لي)?|بتفتح(?:لي)?|فتحي(?:لي)?|تشغل(?:لي)?|نشغل(?:لي)?|بشغل(?:لي)?|بتشغل(?:لي)?)(?!\w)", "افتح"),
+    # Close verbs ("تقفل" / "نقفل" / "تطفي" / "توقف" -> "اقفل")
+    (r"(?<!\w)(?:تقفل(?:لي)?|نقفل(?:لي)?|يقفل(?:لي)?|بقفل(?:لي)?|بتقفل(?:لي)?|تطفي(?:لي)?|توقف(?:لي)?)(?!\w)", "اقفل"),
+    # Create/make verbs ("نعمل" / "بتعمل" / "تنشئ" -> "اعمل")
+    (r"(?<!\w)(?:نعمل(?:ل?ي)?|يعمل(?:ل?ي)?|بتعمل(?:ل?ي)?|تنشئ(?:لي)?|ننشئ(?:لي)?)(?!\w)", "اعمل"),
+    # Delete verbs ("تمسح" / "نمسح" / "تحذف" / "تشيل" -> "امسح")
+    (r"(?<!\w)(?:تمسح(?:لي)?|نمسح(?:لي)?|بمسح(?:لي)?|تحذف(?:لي)?|نحذف(?:لي)?|تشيل(?:لي)?)(?!\w)", "امسح"),
+    # Read verbs ("تقرا" / "نقرا" / "بقرا" -> "اقرا")
+    (r"(?<!\w)(?:تقرا(?:لي)?|نقرا(?:لي)?|بقرا(?:لي)?|تقرالي)(?!\w)", "اقرا"),
+    # Copy / Move verbs
+    (r"(?<!\w)(?:تنسخ(?:لي)?|ننسخ(?:لي)?)(?!\w)", "انسخ"),
+    (r"(?<!\w)(?:تنقل(?:لي)?|ننقل(?:لي)?)(?!\w)", "انقل"),
+    # Volume verbs ("تعلي" / "ترفع" / "تزود" / "توطي" / "تقلل" / "تكتم")
+    (r"(?<!\w)(?:تعلي|نعلي|ترفع|نرفع|تزود|نزود)(?!\w)", "علي"),
+    (r"(?<!\w)(?:توطي|نوطي|تقلل|نقلل|تخفض|نخفض)(?!\w)", "وطي"),
+    (r"(?<!\w)(?:تكتم|نكتم)(?!\w)", "اكتم"),
+    # Screenshot / check verbs
+    (r"(?<!\w)(?:تصور(?:لي)?|نصور(?:لي)?)(?!\w)", "صور"),
+    (r"(?<!\w)(?:تاخد(?:لي)?|ناخد(?:لي)?)(?!\w)", "خد"),
+    (r"(?<!\w)(?:تشوف(?:لي)?|نشوف(?:لي)?)(?!\w)", "شوف"),
+)
+
+# Predictive fuzzy vocabulary for Arabic command-position words (repairs 1-2 char STT/typing mistakes)
+_AR_PREDICTIVE_VOCAB: tuple[str, ...] = (
+    "ابحث", "افتح", "اقفل", "اعمل", "امسح", "اقرا", "انسخ", "انقل",
+    "علي", "وطي", "اكتم", "ميوت", "صامت",
+    "فايرفوكس", "يوتيوب", "جوجل", "ويكيبيديا", "جيتهاب", "فيسبوك", "واتساب", "جيميل",
+    "ترمينال", "كالكوليتر", "الحاسبه", "جيديت", "المفكره", "نوتيلس",
+    "اعدادات", "الاعدادات", "مراقب", "النظام", "التقويم", "الكاميرا",
+    "الساعه", "الوقت", "التاريخ", "مساحه", "الهارد", "الرامات", "الذاكره", "الميموري",
+    "اسكرين", "الشاشه", "فولدر", "مجلد", "الملفات", "المستندات", "التنزيلات", "الديسكتوب",
+    "الصوت", "فوليوم", "ريستارت", "شات", "داون",
+)
+
+# Protected words that must NEVER be fuzzy-rewritten (blocked threats / names / query markers / verbs)
+_AR_NO_FUZZY_WORDS: frozenset[str] = frozenset({
+    "كروم", "سبوتيفاي", "باش", "سودو", "فرمت", "فورمات", "الجو", "الطقس",
+    "عامل", "اخبارك", "ازيك", "سلام", "اهلا", "شكرا", "ملف", "فايل", "جواه", "فيه",
+    "اسمه", "باسم", "عن", "علي", "في", "من", "الي", "كام", "ايه", "فين", "شويه",
+    "عالي", "واطي", "اوي", "خالص", "سامع", "حاجه", "اكتب", "واكتب", "تكتب", "وتكتب",
+    "اكتبلي", "واكتبلي", "احسب", "ارقام", "صوره", "لقطه", "فاضل", "جيجا", "واخده",
+    "مليان", "فاضي", "افتحلي", "اعمللي", "اعملي", "تعملي", "خدلي", "وريني",
+})
+
+_AR_PAYLOAD_STOP_MARKERS: frozenset[str] = frozenset({
+    "عن", "جواه", "داخله", "اكتب", "واكتب", "تكتب", "وتكتب", "اكتبلي", "واكتبلي",
+    "اسمه", "باسم", "اسمو", "اسمي",
+})
+
+
+def _predict_arabic_tokens(text: str) -> str:
+    """
+    Predictively repair close-letter Arabic command tokens (e.g. 'ابحس' -> 'ابحث', 'افنح' -> 'افتح',
+    'السعه' -> 'الساعه', 'الرمات' -> 'الرامات') without touching user payloads (queries/filenames/content)
+    or blocked security words.
+    """
+    tokens = text.split()
+    out: list[str] = []
+    in_payload = False
+    for tok in tokens:
+        if in_payload:
+            out.append(tok)
+            continue
+        if tok in _AR_PAYLOAD_STOP_MARKERS:
+            in_payload = True
+            out.append(tok)
+            continue
+        # Only fuzzy-repair Arabic tokens of length >= 4 that aren't already exact or protected
+        if (
+            len(tok) >= 4
+            and _ARABIC_CHAR_RE.search(tok)
+            and tok not in _AR_NO_FUZZY_WORDS
+            and tok not in _AR_PREDICTIVE_VOCAB
+        ):
+            # Preserve common 'ال' / 'و' / 'ب' / 'ت' prefix awareness
+            m = difflib.get_close_matches(tok, _AR_PREDICTIVE_VOCAB, n=1, cutoff=0.75)
+            if m:
+                out.append(m[0])
+                continue
+            # Also try matching after stripping leading conjunction 'و' (e.g. 'وافنح' -> 'وافتح')
+            if tok.startswith("و") and len(tok) >= 5:
+                m2 = difflib.get_close_matches(tok[1:], _AR_PREDICTIVE_VOCAB, n=1, cutoff=0.75)
+                if m2:
+                    out.append("و" + m2[0])
+                    continue
+        out.append(tok)
+    return " ".join(out)
+
+
 def has_arabic(text: str | None) -> bool:
     """Return True if the string contains any Arabic script character."""
     return bool(text and _ARABIC_CHAR_RE.search(text))
@@ -288,6 +382,9 @@ def normalize_arabic(text: str | None) -> str:
     s = " ".join(s.split())
 
     for pat, repl in _AR_PHONETIC_FIXUPS:
+        s = re.sub(pat, repl, s, flags=re.IGNORECASE)
+
+    for pat, repl in _AR_VERB_CONJUGATIONS:
         s = re.sub(pat, repl, s, flags=re.IGNORECASE)
 
     # Spoken dots in Arabic (including Whisper's "دو تكست" / "دوت تكست" / "دو تيكست")
@@ -308,6 +405,7 @@ def normalize_arabic(text: str | None) -> str:
 
     s = _AR_FILLER_STRIP_RE.sub("", s).strip()
     s = _AR_SUFFIX_STRIP_RE.sub("", s).strip()
+    s = _predict_arabic_tokens(s)
     return s
 
 
@@ -669,7 +767,7 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
 
         orig_q = _extract_original_tail(
             raw_text,
-            r"(?:ابحث(?:لي)?|أبحث(?:لي)?|دور(?:لي)?|سيرش|\bsearch\b)\s+"
+            r"(?:ابحث(?:لي)?|أبحث(?:لي)?|تبحث(?:لي)?|نبحث(?:لي)?|ببحث(?:لي)?|بتبحث(?:لي)?|دور(?:لي)?|تدور(?:لي)?|بدور(?:لي)?|سيرش|\bsearch\b)\s+"
             r"(?:(?:في|علي|على|\bon\b|\bin\b)\s+(?:يوتيوب|اليوتيوب|جوجل|غوغل|قوقل|ويكيبيديا|جيت\s*هاب|جيتهاب|فايرفوكس|youtube|google|wikipedia|github)\s+)?"
             r"(?:عن|علي|على|\bfor\b)?\s*(.+?)"
             r"(?:\s+(?:في|علي|على|\bon\b|\bin\b)\s+(?:يوتيوب|اليوتيوب|جوجل|غوغل|قوقل|ويكيبيديا|جيت\s*هاب|جيتهاب|فايرفوكس|youtube|google|wikipedia|github))?$",
