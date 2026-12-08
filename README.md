@@ -1,70 +1,74 @@
 # Voice-Controlled Linux System (Team Linux Helwan)
 
-An offline voice assistant for Ubuntu 22.04. You speak a command, the system turns it into text, understands it,
-checks that it is safe, runs it on Linux, and shows the result in a GUI.
+A bilingual (**English & Egyptian Arabic**) voice-controlled assistant for **Ubuntu 22.04 LTS Desktop** with a 6-layer OS Security Validator, safe non-shell command execution, a Dark/Light **PyQt5 Desktop GUI**, and an always-on Siri-style **Dynamic Island** wake overlay.
 
-```
-microphone -> Whisper (speech to text) -> AI parser -> security check -> executor -> GUI / terminal
+```text
+microphone -> Bilingual STT (Auto/EN/Ar + Offline Whisper) -> AI / Egyptian NLP -> 6-Layer OS Security -> Safe Executor -> GUI / Dynamic Island + Human Voice Reply
 ```
 
-## 1. Install (Ubuntu 22.04)
+## 1. Install (Ubuntu 22.04 LTS)
 
 ```bash
 sudo apt update
-sudo apt install -y python3-venv python3-pip python3-tk libportaudio2 ffmpeg gnome-screenshot pulseaudio-utils
+sudo apt install -y python3-venv python3-pip python3-tk libportaudio2 ffmpeg gnome-screenshot pulseaudio-utils espeak-ng
 git clone https://github.com/youssefmamdouh11/voice-linux-assistant.git
 cd voice-linux-assistant
 python3 -m venv venv && source venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-pip install PyQt5
+pip install PyQt5 faster-whisper SpeechRecognition edge-tts
 ```
-The first run downloads the Whisper model once (about 150 MB for `base`). After that everything works offline.
+
+> Whisper / CTranslate2 models download automatically once on first run (`tiny.en`, `base.en`, `small`). Set `VOICE_OFFLINE_ONLY=1` to force 100% offline local STT at any time.
 
 ## 2. Run
 
 | Command | What it does |
 |---|---|
-| `python main.py` | Opens the clean minimalist PyQt5 GUI following `docs/gui_wireframe.drawio.png` (`Start Listening`, typed command bar, `Text`, `Intent`, `Result`, `History`, Dark/Light theme). |
+| `python main.py` | Opens the PyQt5 Desktop GUI (`Start Listening`, `Auto / EN / Ar` switcher, live 21-bar voice visualizer, `Guide` + `Security Audit`, `History`, `Voice Reply`, `Safe Power`, Dark/Light theme). |
+| `python main.py --island` | Runs the always-on Siri-style **Dynamic Island** overlay (listens passively for **"Hey Liny" / "Hello Liny" / "Hey Linux"**; auto-retries up to 3× on unrecognized speech). |
+| `python main.py --wake-daemon` | Starts the background wake daemon (launches Dynamic Island automatically when a desktop `DISPLAY` is active; add `--classic-wake` to wake the full GUI instead). |
 | `python main.py --demo` | Opens the GUI and runs the first demo command automatically. |
-| `python main.py --text "open firefox"` | Runs one typed command in the terminal (no microphone). |
+| `python main.py --text "open firefox"` | Runs one typed command in the terminal (supports English & Egyptian Arabic). |
 | `python main.py --text "what time is it" --json` | Runs one typed command and prints raw JSON output. |
-| `python main.py --voice` | Terminal loop. Say **"hey linux"**, then your command. |
-| `python main.py --voice --push-to-talk` | Terminal loop. Press Enter, then speak. |
+| `python main.py --voice` | Terminal loop. Say **"hey linux"**, then your command (`--push-to-talk` uses Enter). |
+| `python main.py --set-elevenlabs-key "<KEY>"` | Optional: stores your ElevenLabs API key locally (`~/.config/voice-linux-assistant/elevenlabs.json`, `0600`) for ultra-natural human voice replies (falls back automatically to Neural Edge-TTS and offline `espeak-ng`). |
 
-Examples to say or type: *open firefox*, *close vlc*, *open the documents folder*, *create a folder named demo*,
-*what time is it*, *check disk space*, *set volume to 50*, *mute the volume*, *unmute the volume*,
-*take a screenshot*, *delete file notes.txt* (asks for confirmation), *shut down the computer* (asks for confirmation),
-*delete everything in my home folder* (blocked).
-
-> **Optional Offline Voice Feedback (TTS):** Install `speech-dispatcher` or `espeak-ng` (`sudo apt install -y espeak-ng`) and toggle **TTS: On** in the GUI header for spoken confirmations.
+**Example commands (English & Egyptian Arabic):**
+- *open firefox*, *search youtube for linux tutorial*, *create file notes.txt and write hello world*, *read notes.txt*, *check disk space*, *check memory usage*, *what time is it*, *set volume to 50*, *take a screenshot*
+- *افتح فايرفوكس*, *ابحث في جوجل عن نظم التشغيل*, *اعمل ملف اسمه ديمو واكتب فيه لينكس حلوان*, *الساعة كام*, *شوف مساحة الهارد*, *علي الصوت*, *خد سكرين شوت*
+- **Confirmation-gated (high-risk):** *delete file notes.txt*, *shut down the computer*, *restart the computer*, *lock the screen*, *امسح ملف notes.txt*, *اقفل الجهاز*
+- **Blocked by OS Security:** *delete everything in my home folder*, *open chrome*, *sudo rm -rf /*, *امسح كل حاجة في الجهاز*
 
 ## 3. Tests
 
 ```bash
-python -m pytest tests -q
-python ai/train_intent.py          # classifier accuracy on new sentences
-python speech/week1_mic_check.py mic   # microphone check (needs a microphone)
+python -m pytest tests -v          # 67 automated unit & integration tests
+python tests/test_validator.py     # 30 security penetration attacks (30/30 blocked)
+python ai/train_intent.py          # intent classifier accuracy on held-out sentences
+python speech/week1_mic_check.py mic   # live microphone check
 ```
 
-## 4. Folders
+## 4. Project Structure
 
-| Folder | Team | Purpose |
+| Folder / File | Team | Purpose |
 |---|---|---|
-| `speech/` | Speech & Audio | microphone recording, silence detection, wake word, Whisper |
-| `ai/` | AI | dataset, classifier, entity extraction, parser, JSON schema |
-| `os_security/` | OS & Security | validator, whitelist, blacklist, command map |
-| `execution/` | Execution | runs approved commands (no shell) |
-| `gui/` | GUI | Tkinter window |
-| `tests/` | all | automated tests |
-| `docs/` | all | interfaces, test results, report |
+| `speech/` | Speech & Audio | Microphone recording, silence detection, wake word, offline Whisper STT |
+| `ai/` | AI | Dataset (`625` rows), TF-IDF + Logistic Regression classifier, entity extraction, JSON schema & parser |
+| `os_security/` | OS & Security | 6-layer validator, whitelist (`21` safe apps), blacklist, command map, setup guide |
+| `execution/` | Execution | Safe non-shell executor, Egyptian Arabic NLU, fast bilingual STT, human voice reply, wake daemon |
+| `gui/` | GUI | Dark/Light PyQt5 desktop GUI (`gui/app.py`) & Siri-style Dynamic Island (`gui/dynamic_island.py`) |
+| `main.py` | Integration | Full end-to-end voice/text/GUI/Dynamic Island pipeline & CLI |
+| `tests/` | All | 67 pytest tests + 30-vector security penetration script |
+| `docs/` | All | Interface contracts (`docs/interfaces.md`), measured test results (`docs/test_results.md`), GUI wireframe |
 
-## 5. Safety rules
+## 5. OS Security Architecture
 
-* Commands run as argument lists, never with `shell=True`.
-* Only the 6 allowed apps open: firefox, gedit, terminal, nautilus, calculator, vlc.
-* Files and folders stay inside the home folder. Delete, move, shutdown, reboot and lock ask the user first.
-* Dangerous sentences (sudo, rm -rf, "delete everything", chmod, ssh ...) are blocked before any command is chosen.
+- **Zero shell injection:** All OS commands run as explicit argument arrays (`shell=False`), never `shell=True`.
+- **Strict app allowlist:** Only the 21 whitelisted Ubuntu desktop applications in `os_security/whitelist.json` can be launched/closed (`chrome`, `spotify`, `bash`, `sudo`, etc. are rejected).
+- **Home-directory sandbox:** All file/folder operations are strictly confined to `~` (path traversal `..` and escaping symlinks are blocked).
+- **High-risk confirmation gate:** `delete_file`, `move_file`, `shutdown`, `reboot`, and `lock_screen` require explicit user confirmation before execution.
+- **Bilingual pre-execution threat filter:** Dangerous English & Arabic sentences (`sudo`, `rm -rf`, `chmod`, `"delete everything"`, `"فرمت الهارد"`, `"امسح كل حاجة"`) are blocked before reaching the executor and logged to `security.log`.
 
 ## 6. Team Linux Helwan
 
@@ -75,4 +79,4 @@ python speech/week1_mic_check.py mic   # microphone check (needs a microphone)
 | OS & Security | Riad Farag Abdelaziz (S&C), Youssef Mahmoud (S&C — Team Leader) | `os_security/`, `requirements.txt` (validator, whitelist/blacklist, command map, setup guide) |
 | Execution & GUI | Youssef Mamdouh (S&C), Zeyad Ibrahim (S&C) | `execution/`, `gui/`, `main.py`, `tests/test_execution.py`, `docs/interfaces.md` |
 
-See `docs/interfaces.md` for the data formats and `docs/test_results.md` for the measured results.
+See [docs/interfaces.md](docs/interfaces.md) for module interfaces and [docs/test_results.md](docs/test_results.md) for measured verification results.
