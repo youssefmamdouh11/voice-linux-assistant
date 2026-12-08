@@ -1050,8 +1050,10 @@ def test_predictive_arabic_english_fuzzy_and_human_voice_reply(tmp_path, monkeyp
     p_search, v_search = check_command("تبحث في جوجل عن نظم التشغيل")
     assert v_search == "ok" and p_search["entities"].get("query") == "نظم التشغيل"
 
-    # 2. English close-letter typos predict the right intent cleanly
+    # 2. English close-letter typos predict the right intent cleanly (including 'oven folder' -> open_folder!)
     for phrase, expected_intent in (
+        ("oven folder", "open_folder"),
+        ("oven folder documents", "open_folder"),
         ("serch youtube for python", "open_app"),
         ("opan firefoks", "open_app"),
         ("cloce termnal", "close_app"),

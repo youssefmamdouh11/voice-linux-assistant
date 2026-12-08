@@ -404,6 +404,10 @@ def resolve_structured_command(raw_text: str) -> dict | None:
                     0.95,
                 )
 
+    # 5a. Bare "open folder" / "oven folder" (no specific folder name) -> open home folder cleanly, never create_folder!
+    if re.fullmatch(r"(?:open|launch|show)\s+(?:a\s+|the\s+|my\s+)?(?:folder|folders|directory)", low):
+        return _make_parsed(raw_text, "open_folder", {"folder_name": "home"}, 0.94)
+
     # 5. Expanded Ubuntu Desktop apps (open or close, never hijacking folder commands)
     if not re.search(r"\b(?:folder|directory|file)\b", low):
         is_close = bool(re.search(r"\b(?:close|quit|exit|stop|kill|shut\s*(?:off|down)|turn\s*off)\b", low))
@@ -666,7 +670,12 @@ def check_command(raw_text: str):
     if structured is not None:
         parsed = structured
     else:
-        parsed = parse_voice_command(text)
+        # Apply safe predictive English typo repair BEFORE the classifier so 'oven folder' -> 'open folder'
+        # never gets misclassified as create_folder by raw TF-IDF!
+        repaired = normalize_spoken_text(text) if (not has_arabic(text) and not _BLOCKED_APP_GUARD_RE.search(text)) else text
+        parse_input = repaired or text
+        parsed = parse_voice_command(parse_input)
+        parsed["text"] = text
         low_conf = float(parsed.get("confidence") or 0.0) < 0.45
         if parsed.get("status") == "failed" or parsed.get("intent") == "unknown" or low_conf:
             canonical = resolve_conversational_command(text)
