@@ -1580,12 +1580,24 @@ def main() -> None:
     parser.add_argument("--push-to-talk", action="store_true", help="with --voice: press Enter instead of the wake word")
     parser.add_argument("--json", action="store_true", help="with --text: print the raw JSON result")
     parser.add_argument("--demo", action="store_true", help="launch the GUI and run the first demo command")
-    parser.add_argument("--wake-daemon", action="store_true", help="run always-on 'Hello Liny' background wake daemon")
+    parser.add_argument("--island", action="store_true", help="run always-on Siri-style Dynamic Island wake assistant")
+    parser.add_argument("--island-trigger", action="store_true", help="trigger the running Dynamic Island to listen now")
+    parser.add_argument("--wake-daemon", action="store_true", help="run always-on 'Hey Liny' background wake daemon (Dynamic Island when desktop DISPLAY is active)")
+    parser.add_argument("--classic-wake", action="store_true", help="with --wake-daemon: open full GUI instead of Dynamic Island")
     parser.add_argument("--auto-listen", action="store_true", help="launch GUI and start listening immediately")
     parser.add_argument("--auto-command", help="launch GUI and run this command immediately")
     args = parser.parse_args()
 
-    if args.wake_daemon:
+    if args.island_trigger:
+        from gui.dynamic_island import send_island_ipc
+
+        ok = send_island_ipc({"action": "listen"})
+        print("Dynamic Island triggered." if ok else "Dynamic Island is not running.")
+    elif args.island or (args.wake_daemon and not args.classic_wake and os.environ.get("DISPLAY")):
+        from gui.dynamic_island import launch_dynamic_island
+
+        launch_dynamic_island()
+    elif args.wake_daemon:
         from execution.wake_daemon import run_wake_daemon
 
         run_wake_daemon()

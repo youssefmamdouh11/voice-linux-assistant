@@ -43,6 +43,7 @@ WAKE_LOG_PATH = "/tmp/voice_wake_daemon.log"
 
 WAKE_PHRASES: tuple[str, ...] = (
     "hello liny",
+    "hello leny",
     "hello lenny",
     "hello linny",
     "hello linnie",
@@ -59,6 +60,7 @@ WAKE_PHRASES: tuple[str, ...] = (
     "hello lenux",
     "hello leniux",
     "hey liny",
+    "hey leny",
     "hey lenny",
     "hey linny",
     "hey lini",
@@ -71,6 +73,7 @@ WAKE_PHRASES: tuple[str, ...] = (
     "hey lenus",
     "hey lelinux",
     "hi liny",
+    "hi leny",
     "hi lenny",
     "hi linny",
     "hi linux",

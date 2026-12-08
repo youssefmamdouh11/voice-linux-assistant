@@ -981,3 +981,45 @@ def test_fast_stt_ctc_decoder_and_egyptian_ctc_fixups() -> None:
     ):
         parsed, verdict = check_command(phrase)
         assert verdict == "ok" and parsed["intent"] == expected_intent, (phrase, parsed)
+
+
+def test_dynamic_island_geometry_siri_bars_and_formatting() -> None:
+    """Verify headless-safe Dynamic Island geometry, voice-reactive Siri bars, and card formatting."""
+    from execution.wake_daemon import is_hello_liny
+    from gui.dynamic_island import compute_siri_bars, format_island_result, island_geometry_for_state
+
+    # 'hey leny' variant matches cleanly
+    matched, tail = is_hello_liny("hey leny")
+    assert matched is True and tail == ""
+
+    # Top-center pill geometry across states
+    x, y, w, h = island_geometry_for_state("listening", screen_width=1920, top_margin=34)
+    assert x == (1920 - w) // 2 and y == 34 and w > h
+    _, _, w_conf, h_conf = island_geometry_for_state("needs_confirmation", screen_width=1920)
+    assert h_conf > h and w_conf >= w
+
+    # Voice-reactive Siri bars: quiet stays low baseline, loud surges strongly at center
+    quiet_bars = compute_siri_bars(0.0, 0.5, bar_count=17)
+    loud_bars = compute_siri_bars(0.85, 0.5, bar_count=17)
+    assert len(quiet_bars) == 17 and len(loud_bars) == 17
+    assert max(quiet_bars) < 0.18
+    assert max(loud_bars) > 0.65
+    assert loud_bars[8] > loud_bars[0]
+
+    # Result card formatting
+    b_ok, h_ok, d_ok = format_island_result({
+        "text": "open firefox", "intent": "open_app", "status": "executed",
+        "entities": {"output": "Launched firefox (PID 1234)."},
+    })
+    assert b_ok == "Executed" and "firefox" in h_ok.lower() and "open firefox" in d_ok
+
+    b_blk, h_blk, _ = format_island_result({
+        "text": "delete everything", "intent": "unknown", "status": "blocked_security",
+        "error_message": "Security Alert: dangerous command blocked.", "entities": {},
+    })
+    assert "BLOCKED" in b_blk and "dangerous" in h_blk.lower()
+
+    b_cf, h_cf, _ = format_island_result({
+        "text": "delete file notes.txt", "intent": "delete_file", "status": "needs_confirmation", "entities": {},
+    })
+    assert "Confirmation" in b_cf and "notes.txt" in h_cf
