@@ -199,7 +199,7 @@ _EN_NO_FUZZY_WORDS: frozenset[str] = frozenset({
 })
 
 _EN_PAYLOAD_STOP_MARKERS: frozenset[str] = frozenset({
-    "for", "about", "write", "saying", "containing", "named", "called",
+    "for", "about", "write", "saying", "containing", "named", "called", "name",
 })
 
 
@@ -289,10 +289,39 @@ def resolve_structured_command(raw_text: str) -> dict | None:
     if _BLOCKED_APP_GUARD_RE.search(low):
         return None
 
+    # 1a. Create file INSIDE a specific folder ("create file demo in cat folder" + optional "and write ...")
+    m_in = re.search(
+        r"\b(?:create|make|new)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|note)\s+"
+        r"(?:(?:named|called|name)\s+)?(.+?)\s+(?:in|inside|into)\s+"
+        r"(?:the\s+|my\s+)?(?:(?:folder|directory)\s+(?:(?:named|called|name)\s+)?)?([a-zA-Z0-9_ .-]+?)"
+        r"(?:\s+(?:folder|directory))?"
+        r"(?:\s+(?:and\s+)?(?:write|put|add|say|saying|with\s+(?:content|text)|containing)\s+(.+))?$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_in:
+        raw_fn = m_in.group(1).strip()
+        raw_dir = m_in.group(2).strip().strip("\"'.,!?")
+        raw_body = (m_in.group(3) or "").strip().strip("\"'")
+        # Guard against matching "... and write X in Y" (handled by rule 1 below)
+        if raw_fn and raw_dir and not re.search(r"\b(?:and\s+)?(?:write|put|add|say|saying)\b", raw_fn, re.IGNORECASE):
+            _std_dirs = {
+                "documents": "Documents", "downloads": "Downloads", "desktop": "Desktop",
+                "pictures": "Pictures", "music": "Music", "videos": "Videos", "home": "",
+            }
+            dir_low = raw_dir.lower()
+            dir_clean = _std_dirs[dir_low] if dir_low in _std_dirs else re.sub(r"\s+", "_", raw_dir)
+            fname = _ensure_filename(raw_fn)
+            rel_path = f"{dir_clean}/{fname}" if dir_clean else fname
+            ents_in: dict = {"file_name": rel_path}
+            if raw_body:
+                ents_in["content"] = raw_body
+            return _make_parsed(raw_text, "create_file", ents_in, 0.96)
+
     # 1. Create file AND write content inside it (supports multi-word filenames too!)
     m = re.search(
         r"\b(?:create|make|new)\s+(?:a\s+)?(?:text\s+)?(?:file|note)\s+"
-        r"(?:(?:named|called)\s+)?(.+?)\s+"
+        r"(?:(?:named|called|name)\s+)?(.+?)\s+"
         r"(?:and\s+)?(?:write|put|add|say|saying|with\s+(?:content|text)|containing)\s+(.+)$",
         clean,
         re.IGNORECASE,
@@ -303,26 +332,26 @@ def resolve_structured_command(raw_text: str) -> dict | None:
         if fname and content:
             return _make_parsed(raw_text, "create_file", {"file_name": fname, "content": content}, 0.96)
 
-    # 1b. Create empty file or folder with multi-word names ("make a new file called my report")
+    # 1b. Create empty file or folder with named/called/name (fixes "create folder name cat" -> cat, never "create"!)
     m_cf = re.search(
-        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|note)\s+(?:named|called)\s+(.+)$",
+        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:text\s+)?(?:file|note)\s+(?:named|called|name)\s+(.+)$",
         clean,
         re.IGNORECASE,
     )
-    if m_cf and " " in m_cf.group(1).strip():
+    if m_cf:
         fname = _ensure_filename(m_cf.group(1))
         if fname:
-            return _make_parsed(raw_text, "create_file", {"file_name": fname}, 0.94)
+            return _make_parsed(raw_text, "create_file", {"file_name": fname}, 0.95)
 
     m_cd = re.search(
-        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+(?:named|called)\s+(.+)$",
+        r"\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+(?:named|called|name)\s+(.+)$",
         clean,
         re.IGNORECASE,
     )
-    if m_cd and " " in m_cd.group(1).strip():
+    if m_cd:
         folder = re.sub(r"\s+", "_", m_cd.group(1).strip().strip("\"'.,!?"))
         if folder:
-            return _make_parsed(raw_text, "create_folder", {"folder_name": folder}, 0.94)
+            return _make_parsed(raw_text, "create_folder", {"folder_name": folder}, 0.95)
 
     # e.g. "write hello world in notes.txt" / "append new line to demo.txt"
     m = re.search(

@@ -1169,6 +1169,20 @@ def test_auto_en_ar_bilingual_routing_silence_guard_and_existing_file_open() -> 
         vn.write_text("hello test\n", encoding="utf-8")
         p_vn, v_vn = check_command("open voice note")
         assert v_vn == "ok" and p_vn["intent"] == "open_file" and p_vn["entities"].get("file_name") == "voice_notes.txt", p_vn
+
+        # 6. Regression fixes: "create folder name cat" -> cat (never "create"),
+        #    and "create file demo in cat folder" -> create_file("cat/demo.txt")!
+        p_f1, v_f1 = check_command("create folder name cat")
+        assert v_f1 == "ok" and p_f1["intent"] == "create_folder" and p_f1["entities"].get("folder_name") == "cat", p_f1
+        p_f2, v_f2 = check_command("create file demo in cat folder")
+        assert v_f2 == "ok" and p_f2["intent"] == "create_file" and p_f2["entities"].get("file_name") == "cat/demo.txt", p_f2
+        p_f3, v_f3 = check_command("create file demo in cat folder and write meow")
+        assert (
+            v_f3 == "ok"
+            and p_f3["intent"] == "create_file"
+            and p_f3["entities"].get("file_name") == "cat/demo.txt"
+            and p_f3["entities"].get("content") == "meow"
+        ), p_f3
     finally:
         if existed and old is not None:
             vn.write_text(old, encoding="utf-8")
