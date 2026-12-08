@@ -1196,10 +1196,10 @@ def capture_frames_with_meter(
     stop_event: threading.Event | None = None,
     *,
     frame_ms: int = 30,
-    silence_ms: int = 720,
-    no_speech_timeout: float = 5.5,
-    max_seconds: float = 12.0,
-    pre_roll_ms: int = 300,
+    silence_ms: int = 1050,
+    no_speech_timeout: float = 7.5,
+    max_seconds: float = 25.0,
+    pre_roll_ms: int = 360,
     calibration_ms: int = 150,
     start_ms: int = 60,
 ):
@@ -1278,8 +1278,8 @@ def capture_frames_with_meter(
                     break
 
         if started and collected:
-            # Keep a clean 240ms tail so soft endings aren't clipped while staying snappy
-            keep_tail = max(1, 240 // frame_ms)
+            # Keep a 300ms tail so soft final syllables are never clipped
+            keep_tail = max(1, 300 // frame_ms)
             extra = silent_run - keep_tail
             if extra > 0 and len(collected) > extra:
                 collected = collected[:-extra]
@@ -1343,11 +1343,11 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
     if arr.size < int(0.3 * 16000):
         return ""
 
-    # Fast path: CTranslate2 base.en + Egyptian Arabic Wav2Vec2 ONNX (10-16x faster, zero PyTorch!)
+    # Fast HD bilingual path (parallel ar-EG / en-US ~0.5-1.3s) with seamless offline fallback
     try:
         from execution.fast_stt import transcribe_fast_multilingual
 
-        fast_txt = transcribe_fast_multilingual(arr, language_mode=mode)
+        fast_txt = transcribe_fast_multilingual(audio, language_mode=mode)
         if fast_txt is not None:
             return fast_txt
     except Exception:

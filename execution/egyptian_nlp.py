@@ -461,10 +461,26 @@ def detect_arabic_security_threat(raw_text: str) -> str | None:
 
 
 def split_arabic_chain(raw_text: str) -> list[str] | None:
-    """Split chained Egyptian Arabic commands safely."""
+    """Split chained Egyptian Arabic commands safely — including create+write followed by show/open/read."""
     if not has_arabic(raw_text):
         return None
     norm = normalize_arabic(raw_text)
+
+    # Support create+write chained with a trailing show/read/open of the created file:
+    # e.g. "اعمل ملف اسمه ديمو 2 واكتب فيه لينكس حلوان ووريني الملف"
+    m_cw_show = re.search(
+        r"^(.+?(?:ملف|فايل|\bfile\b).+?(?:واكتب|و\s*اكتب|وتكتب|جواه|فيه|write).+?)\s+"
+        r"(?:و\s*)?(?:وريني|اعرض(?:لي)?|اقرا(?:لي)?|افتح(?:لي)?)\s+(?:الملف|الفايل|محتواه|جواه|داخله)$",
+        raw_text.strip(),
+        re.IGNORECASE,
+    )
+    if m_cw_show:
+        first_part = m_cw_show.group(1).strip()
+        first_parsed = resolve_egyptian_command(first_part)
+        if first_parsed and first_parsed.get("intent") == "create_file":
+            fname = str((first_parsed.get("entities") or {}).get("file_name") or "").strip()
+            if fname:
+                return [first_part, f"اقرا ملف {fname}"]
 
     if re.search(r"(?:ملف|فايل|\bfile\b).*(?:واكتب|و\s*اكتب|وتكتب|و\s*تكتب|جواه|فيه|write)", norm, re.IGNORECASE):
         return None
@@ -735,8 +751,11 @@ def resolve_egyptian_command(raw_text: str) -> dict[str, Any] | None:
             if re.search(rf"(?<!\w){re.escape(ar_folder)}(?!\w)", norm, re.IGNORECASE):
                 return _make_cmd(raw_text, "open_folder", {"folder_name": en_folder}, 0.95)
 
-    # 7. List files
-    if re.search(r"(?:اعرض|وريني|ايه|شوف|\blist\b)\s*(?:كل\s*)?(?:الملفات|ملفات|\bfiles\b)", norm, re.IGNORECASE) or re.search(r"(?:ملفات\s+ال|ايه\s+اللي\s+في\s+الفولدر)", norm):
+    # 7. List / Search local files ("اعرض الملفات", "ابحث في الملفات", "دور في الملفات")
+    if (
+        re.search(r"(?:اعرض|وريني|ايه|شوف|ابحث\s+في|دور\s+في|\blist\b)\s*(?:كل\s*)?(?:الملفات|ملفات|\bfiles\b)", norm, re.IGNORECASE)
+        or re.search(r"(?:ملفات\s+ال|ايه\s+اللي\s+في\s+الفولدر)", norm)
+    ):
         folder = None
         for ar_f, en_f in _AR_FOLDERS.items():
             if re.search(rf"(?<!\w){re.escape(ar_f)}(?!\w)", norm, re.IGNORECASE):

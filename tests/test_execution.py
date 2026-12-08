@@ -1086,3 +1086,29 @@ def test_predictive_arabic_english_fuzzy_and_human_voice_reply(tmp_path, monkeyp
     loaded = voice_reply.load_elevenlabs_config()
     assert loaded["api_key"] == "test_key_123" and loaded["voice_id"] == "voice_abc"
     assert voice_reply.active_voice_provider() == "elevenlabs"
+
+
+def test_real_open_egyptian_sentences_file_search_and_create_read_chain() -> None:
+    """Verify Youssef's real spoken open-form Egyptian commands end-to-end."""
+    from main import check_command, process_text_command
+
+    # "ابحث في الملفات" -> list_files (not Google web search)
+    p_ls, v_ls = check_command("ابحث في الملفات")
+    assert v_ls == "ok" and p_ls["intent"] == "list_files", p_ls
+
+    # "اعمل ملف اسمه ديمو 2 واكتب فيه لينكس حلوان ووريني الملف" -> create demo_2.txt + read it!
+    target = Path.home() / "demo_2.txt"
+    existed = target.exists()
+    old = target.read_text(encoding="utf-8") if existed else None
+    try:
+        res = process_text_command("اعمل ملف اسمه ديمو 2 واكتب فيه لينكس حلوان ووريني الملف")
+        assert res["status"] == "executed", res
+        assert target.is_file()
+        content = target.read_text(encoding="utf-8")
+        assert "لينكس حلوان" in content and "وريني" not in content
+        assert "لينكس حلوان" in str((res.get("entities") or {}).get("output") or "")
+    finally:
+        if existed and old is not None:
+            target.write_text(old, encoding="utf-8")
+        else:
+            target.unlink(missing_ok=True)
