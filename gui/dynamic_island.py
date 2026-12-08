@@ -960,15 +960,34 @@ def _build_island_qt_classes():
                 return
             self._pending_confirm = None
             self.confirm_row.setVisible(False)
-            try:
-                from execution.executor import execute
-                from gui.app import build_confirmed_command
+            from gui.app import build_confirmed_command
 
-                confirmed_cmd, simulated = build_confirmed_command(data, safe_power_mode=True)
-                res = confirmed_cmd if simulated else execute(confirmed_cmd)
-                self._on_command_done(res)
-            except Exception as exc:
-                self._on_command_done({"text": data.get("text", ""), "status": "failed", "error_message": str(exc), "entities": {}})
+            confirmed_cmd, simulated = build_confirmed_command(data, safe_power_mode=True)
+            if simulated:
+                self._on_command_done(confirmed_cmd)
+                return
+
+            self._is_busy = True
+            self.result_box.setVisible(False)
+            self.wave_box.setVisible(True)
+            self.status_lbl.setText("Running...")
+            self._show_island("processing")
+
+            def _worker() -> None:
+                try:
+                    from execution.executor import execute
+
+                    res = execute(confirmed_cmd)
+                except Exception as exc:
+                    res = {
+                        "text": data.get("text", ""),
+                        "status": "failed",
+                        "error_message": str(exc),
+                        "entities": {},
+                    }
+                self._sig_done.emit(res)
+
+            threading.Thread(target=_worker, daemon=True).start()
 
         def _on_cancel_clicked(self) -> None:
             data = self._pending_confirm or {}
@@ -1035,17 +1054,31 @@ def _build_island_qt_classes():
             Path(ISLAND_PID_PATH).write_text(str(os.getpid()), encoding="utf-8")
             wake_logger.info("Starting Dynamic Island always-on daemon (PID %d)...", os.getpid())
 
-            # Warm up tiny.en wake model + fast command models (zero PyTorch!)
-            model: Any = "fast_stt" if get_fast_wake_model() is not None else None
+            # Warm up tiny.en CTranslate2 wake model (zero PyTorch, ~75 MB!)
+            model: Any = "fast_stt" if get_fast_wake_model(allow_download=True) is not None else None
             if model is None:
-                import whisper
-                model = whisper.load_model("base")
+                try:
+                    import torch
+                    import whisper
+
+                    try:
+                        torch.set_num_threads(1)
+                    except Exception:
+                        pass
+                    model = whisper.load_model("tiny.en")
+                except Exception:
+                    wake_logger.warning(
+                        "No local wake model installed (faster-whisper / whisper). "
+                        "Dynamic Island will remain active for IPC trigger (`main.py --island-trigger`)."
+                    )
+                    return
             else:
-                # Warm up base.en + Egyptian ONNX in background so first command is <1s!
+                # Warm up already-cached fast command models in background (never blocks!)
                 threading.Thread(target=warm_up_fast_stt, daemon=True).start()
 
             wake_logger.info("Dynamic Island ready! Say 'Hey Liny', 'Hello Liny', or 'Hey Linux' anytime.")
 
+            empty_streak = 0
             while not self._daemon_stop.is_set():
                 if self._is_busy or self._retry_pending or is_gui_busy():
                     time.sleep(0.25)
@@ -1053,8 +1086,10 @@ def _build_island_qt_classes():
                 try:
                     audio = _capture_short_wake_clip(stop_event=self._daemon_stop)
                     if audio is None or audio.size == 0:
-                        time.sleep(0.10)
+                        empty_streak = min(empty_streak + 1, 10)
+                        time.sleep(min(2.0, 0.15 * empty_streak))
                         continue
+                    empty_streak = 0
                     if self._is_busy or self._retry_pending or is_gui_busy():
                         continue
                     heard = _decode_wake_clip(model, audio)
@@ -1074,7 +1109,7 @@ def _build_island_qt_classes():
                             time.sleep(0.25)
                 except Exception:
                     wake_logger.exception("Dynamic Island wake loop error")
-                    time.sleep(1.0)
+                    time.sleep(1.5)
 
         def closeEvent(self, event: Any) -> None:
             self._daemon_stop.set()

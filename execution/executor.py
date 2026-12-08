@@ -121,6 +121,16 @@ STANDARD_USER_FOLDERS: dict[str, str] = {
     "home": "",
 }
 
+# Strictly whitelisted cross-distro Linux fallbacks used ONLY when the Ubuntu 22.04 binary
+# is not installed on the user's distro (e.g. Ubuntu 24.04 gnome-text-editor, Linux Mint nemo/xed, KDE/Xfce).
+LINUX_DISTRO_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "gedit": ("gnome-text-editor", "xed", "mousepad", "kate"),
+    "gnome-terminal": ("x-terminal-emulator", "kgx", "xfce4-terminal", "konsole", "tilix"),
+    "nautilus": ("nemo", "thunar", "dolphin", "pcmanfm"),
+    "gnome-calculator": ("kcalc", "galculator", "mate-calc"),
+    "firefox": ("firefox-esr",),
+}
+
 # Strictly whitelisted WSL2 desktop fallbacks used ONLY when running under WSL2
 # and the native Ubuntu GUI binary is not yet installed. Never used on native Ubuntu.
 WSL_APP_FALLBACKS: dict[str, tuple[tuple[str, ...], str | None]] = {
@@ -540,10 +550,15 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
         launch_target = executable
         via_wsl = False
         if shutil.which(executable) is None:
-            wsl_fallback = _resolve_wsl_app_executable(executable)
-            if wsl_fallback is not None:
-                launch_target = wsl_fallback
-                via_wsl = True
+            for alt_bin in LINUX_DISTRO_FALLBACKS.get(executable, ()):
+                if shutil.which(alt_bin) is not None:
+                    launch_target = alt_bin
+                    break
+            else:
+                wsl_fallback = _resolve_wsl_app_executable(executable)
+                if wsl_fallback is not None:
+                    launch_target = wsl_fallback
+                    via_wsl = True
 
         launch_argv = [launch_target, *APP_EXTRA_ARGS.get(app_name, [])]
         browser_url: str | None = None
@@ -653,7 +668,17 @@ def execute(command: dict[str, Any]) -> dict[str, Any]:
         argv = ["free", "-h"]
 
     elif canonical_intent == "screenshot":
-        argv = ["gnome-screenshot"]
+        for shot_bin, shot_args in (
+            ("gnome-screenshot", []),
+            ("xfce4-screenshooter", ["-f"]),
+            ("spectacle", ["-b"]),
+            ("scrot", []),
+        ):
+            if shutil.which(shot_bin) is not None:
+                argv = [shot_bin, *shot_args]
+                break
+        else:
+            argv = ["gnome-screenshot"]
         fallback_output = "Screenshot captured."
 
     elif canonical_intent == "current_dir":

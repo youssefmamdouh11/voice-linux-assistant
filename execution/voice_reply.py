@@ -244,6 +244,15 @@ def _cache_path_for(provider: str, voice: str, text: str) -> Path:
     return CACHE_DIR / f"{provider}_{key}.mp3"
 
 
+def _offline_only_enabled() -> bool:
+    return str(os.environ.get("VOICE_OFFLINE_ONLY") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _has_mp3_player() -> bool:
+    """Return True if at least one quiet CLI MP3 player is installed."""
+    return any(shutil.which(b) for b in ("ffplay", "mpg123", "cvlc", "gst-play-1.0"))
+
+
 def _synthesize_elevenlabs(text: str, is_arabic: bool) -> Path | None:
     cfg = load_elevenlabs_config()
     api_key = cfg["api_key"]
@@ -254,6 +263,8 @@ def _synthesize_elevenlabs(text: str, is_arabic: bool) -> Path | None:
     cached = _cache_path_for("elevenlabs", f"{voice_id}_{model_id}", text)
     if cached.is_file() and cached.stat().st_size > 512:
         return cached
+    if _offline_only_enabled():
+        return None
 
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128"
     body = json.dumps({
@@ -277,7 +288,7 @@ def _synthesize_elevenlabs(text: str, is_arabic: bool) -> Path | None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
             audio_bytes = resp.read()
         if len(audio_bytes) > 512:
             cached.write_bytes(audio_bytes)
@@ -292,12 +303,14 @@ def _synthesize_edge_neural(text: str, is_arabic: bool) -> Path | None:
     cached = _cache_path_for("edge", voice, text)
     if cached.is_file() and cached.stat().st_size > 512:
         return cached
+    if _offline_only_enabled():
+        return None
     try:
         import edge_tts
 
         async def _save() -> None:
             comm = edge_tts.Communicate(text=text, voice=voice, rate="+5%")
-            await comm.save(str(cached))
+            await asyncio.wait_for(comm.save(str(cached)), timeout=4.5)
 
         asyncio.run(_save())
         if cached.is_file() and cached.stat().st_size > 512:
@@ -345,9 +358,12 @@ def _play_audio_file(audio_path: Path, blocking: bool = False) -> bool:
 
     if blocking:
         try:
-            proc.wait(timeout=12.0)
+            proc.wait(timeout=10.0)
         except Exception:
-            pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
     return True
 
 
@@ -402,9 +418,11 @@ def speak_human_reply(text: str, *, is_arabic: bool | None = None, blocking: boo
             except Exception:
                 pass
         try:
-            mp3 = _synthesize_elevenlabs(clean, ar)
-            if mp3 is None:
-                mp3 = _synthesize_edge_neural(clean, ar)
+            mp3 = None
+            if _has_mp3_player():
+                mp3 = _synthesize_elevenlabs(clean, ar)
+                if mp3 is None:
+                    mp3 = _synthesize_edge_neural(clean, ar)
             if mp3 is not None and _play_audio_file(mp3, blocking=True):
                 return True
             return _speak_espeak_fallback(clean, ar, blocking=True)

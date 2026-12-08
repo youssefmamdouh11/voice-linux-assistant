@@ -1188,3 +1188,52 @@ def test_auto_en_ar_bilingual_routing_silence_guard_and_existing_file_open() -> 
             vn.write_text(old, encoding="utf-8")
         else:
             vn.unlink(missing_ok=True)
+
+
+def test_universal_cross_machine_resampling_cpu_safety_and_doctor(monkeypatch) -> None:
+    """Verify anti-freeze CPU throttling, universal audio resampling, distro fallbacks, and --doctor."""
+    import numpy as np
+    from execution import fast_stt, voice_reply
+    from main import _resample_to_16k_int16, run_system_doctor
+
+    # 1. Universal resampling handles 48 kHz, 44.1 kHz, 32 kHz, and 16 kHz cleanly
+    r48 = _resample_to_16k_int16(np.full(1440, 8000, dtype=np.int16), 48000)
+    r44 = _resample_to_16k_int16(np.full(1323, 8000, dtype=np.int16), 44100)
+    r32 = _resample_to_16k_int16(np.full(960, 8000, dtype=np.int16), 32000)
+    r16 = _resample_to_16k_int16(np.full(480, 8000, dtype=np.int16), 16000)
+    assert r48.size == 480 and abs(int(r48[240]) - 8000) < 100
+    assert r44.size == 480 and abs(int(r44[240]) - 8000) < 100
+    assert r32.size == 480 and abs(int(r32[240]) - 8000) < 100
+    assert r16.size == 480 and int(r16[240]) == 8000
+
+    # 2. CPU thread cap always leaves headroom on multi-core PCs & honors env overrides
+    monkeypatch.delenv("VOICE_CPU_THREADS", raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    assert fast_stt._cpu_threads(3) == 1
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    assert fast_stt._cpu_threads(3) == 3
+    monkeypatch.setenv("VOICE_COMPUTE_TYPE", "int8")
+    assert fast_stt.preferred_compute_type() == "int8"
+    monkeypatch.setenv("VOICE_COMPUTE_TYPE", "float32")
+    assert fast_stt.preferred_compute_type() == "float32"
+
+    # 3. Offline TTS guard skips network synthesis immediately
+    monkeypatch.setenv("VOICE_OFFLINE_ONLY", "1")
+    assert voice_reply._offline_only_enabled() is True
+
+    # 4. Cross-distro fallback launches gnome-text-editor when gedit is absent (e.g. Ubuntu 24.04)
+    def _which_u24(binary: str):
+        return "/usr/bin/gnome-text-editor" if binary == "gnome-text-editor" else None
+
+    with mock.patch("execution.executor.shutil.which", side_effect=_which_u24), \
+         mock.patch("execution.executor.subprocess.Popen") as mock_popen:
+        r_ed = execute({"text": "open gedit", "intent": "open_app", "entities": {"app_name": "gedit"}})
+        assert r_ed["status"] == "executed", r_ed
+        assert mock_popen.call_args[0][0] == ["gnome-text-editor"]
+        assert mock_popen.call_args.kwargs["shell"] is False
+
+    # 5. System doctor returns structured cross-machine health report without crashing
+    doc = run_system_doctor()
+    assert isinstance(doc, dict)
+    for key in ("os", "python", "cpu_cores", "stt_threads", "compute_type", "packages", "voice_ready", "tts_provider"):
+        assert key in doc, key

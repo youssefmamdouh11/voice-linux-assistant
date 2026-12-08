@@ -170,26 +170,44 @@ def is_gui_busy() -> bool:
 
 
 def play_siri_chime() -> bool:
-    """Play a clean Siri-like ascending 2-tone harmonic chime (100% synthesized offline)."""
-    try:
-        import numpy as np
-        import sounddevice as sd
+    """Play a clean Siri-like ascending 2-tone harmonic chime safely without ever deadlocking PortAudio."""
+    done = threading.Event()
+    ok_box = [False]
 
-        sr = 44100
+    def _play() -> None:
+        try:
+            import numpy as np
+            import sounddevice as sd
 
-        def _tone(freq: float, dur: float, amp: float = 0.22) -> np.ndarray:
-            t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
-            wave_sig = amp * (0.78 * np.sin(2.0 * np.pi * freq * t) + 0.22 * np.sin(4.0 * np.pi * freq * t))
-            env = np.hanning(t.size).astype(np.float32)
-            return wave_sig * env
+            sr = 48000
+            try:
+                out_info = sd.query_devices(kind="output")
+                native = int(round(float(out_info.get("default_samplerate") or 0)))
+                if native in (44100, 48000, 32000, 24000, 22050, 16000):
+                    sr = native
+            except Exception:
+                sr = 44100
 
-        # Soft ascending chime: E5 (659 Hz) -> A5 (880 Hz)
-        gap = np.zeros(int(sr * 0.02), dtype=np.float32)
-        chime = np.concatenate([_tone(659.25, 0.12, 0.24), gap, _tone(880.0, 0.16, 0.26)])
-        sd.play(chime, samplerate=sr, blocking=True)
-        return True
-    except Exception:
-        return False
+            def _tone(freq: float, dur: float, amp: float = 0.22) -> np.ndarray:
+                t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+                wave_sig = amp * (0.78 * np.sin(2.0 * np.pi * freq * t) + 0.22 * np.sin(4.0 * np.pi * freq * t))
+                env = np.hanning(t.size).astype(np.float32)
+                return wave_sig * env
+
+            # Soft ascending chime: E5 (659 Hz) -> A5 (880 Hz)
+            gap = np.zeros(int(sr * 0.02), dtype=np.float32)
+            chime = np.concatenate([_tone(659.25, 0.12, 0.24), gap, _tone(880.0, 0.16, 0.26)])
+            sd.play(chime, samplerate=sr, blocking=True)
+            ok_box[0] = True
+        except Exception:
+            ok_box[0] = False
+        finally:
+            done.set()
+
+    t = threading.Thread(target=_play, daemon=True)
+    t.start()
+    done.wait(timeout=0.9)
+    return ok_box[0]
 
 
 def speak_wake_greeting(message: str = "Yes, I'm listening") -> bool:
@@ -341,31 +359,44 @@ def _capture_short_wake_clip(stop_event: threading.Event | None = None):
     """
     Listen passively with <1% CPU until a short spoken utterance (0.35s–2.8s) occurs,
     or pause immediately if the GUI takes ownership of the microphone.
+    Supports any native sample rate (48k / 44.1k / 16k) and keeps PortAudio callbacks lock-free.
     """
     import numpy as np
     import sounddevice as sd
-    from main import _decimate_48k_to_16k_int16, _frame_rms_int16, _pick_linux_input_device
+    from main import (
+        _build_input_stream_attempts,
+        _frame_rms_int16,
+        _pick_linux_input_device,
+        _resample_to_16k_int16,
+    )
 
-    frame_q: queue.Queue = queue.Queue()
-    decimate_3x = False
+    frame_q: queue.Queue = queue.Queue(maxsize=120)
 
     def _cb(indata, _frames, _time_info, _status) -> None:
         mono = indata[:, 0].copy() if indata.ndim > 1 else indata.copy()
-        frame_q.put(_decimate_48k_to_16k_int16(mono) if decimate_3x else mono)
+        try:
+            frame_q.put_nowait(mono)
+        except queue.Full:
+            try:
+                frame_q.get_nowait()
+                frame_q.put_nowait(mono)
+            except Exception:
+                pass
 
     preferred = _pick_linux_input_device()
-    attempts = []
-    for dev in ([preferred, None] if preferred is not None else [None]):
-        attempts.append((dev, 48000, 1440, True))
-        attempts.append((dev, 16000, 480, False))
+    attempts = _build_input_stream_attempts(preferred)
 
-    for dev, sr, block, use_dec in attempts:
-        decimate_3x = use_dec
+    for dev, sr, block, ch in attempts:
+        while not frame_q.empty():
+            try:
+                frame_q.get_nowait()
+            except queue.Empty:
+                break
         try:
             with sd.InputStream(
                 device=dev,
                 samplerate=sr,
-                channels=1,
+                channels=ch,
                 dtype="int16",
                 blocksize=block,
                 callback=_cb,
@@ -375,7 +406,8 @@ def _capture_short_wake_clip(stop_event: threading.Event | None = None):
                 for _ in range(6):
                     if (stop_event and stop_event.is_set()) or is_gui_busy():
                         return np.zeros(0, dtype=np.int16)
-                    calib.append(frame_q.get(timeout=2.0))
+                    raw_f = frame_q.get(timeout=2.0)
+                    calib.append(_resample_to_16k_int16(raw_f, sr))
                 noise = float(np.median([_frame_rms_int16(f) for f in calib]))
                 thresh = max(0.012, min(noise, 0.025) * 2.8)
 
@@ -385,14 +417,20 @@ def _capture_short_wake_clip(stop_event: threading.Event | None = None):
                 loud_run = 0
                 silent_run = 0
                 idle_frames = 0
+                empty_ticks = 0
 
                 while True:
                     if (stop_event and stop_event.is_set()) or is_gui_busy():
                         return np.zeros(0, dtype=np.int16)
                     try:
-                        frame = frame_q.get(timeout=0.25)
+                        raw_f = frame_q.get(timeout=0.25)
+                        empty_ticks = 0
                     except queue.Empty:
+                        empty_ticks += 1
+                        if empty_ticks >= 20:  # 5s dead stream -> recycle safely
+                            return np.zeros(0, dtype=np.int16)
                         continue
+                    frame = _resample_to_16k_int16(raw_f, sr)
                     rms = _frame_rms_int16(frame)
                     is_loud = rms >= thresh
 
@@ -490,25 +528,30 @@ def run_wake_daemon(stop_event: threading.Event | None = None) -> None:
     try:
         from execution.fast_stt import get_fast_wake_model
 
-        if get_fast_wake_model() is not None:
+        if get_fast_wake_model(allow_download=True) is not None:
             model = "fast_stt"
             logger.info("Loaded ultra-fast CTranslate2 tiny.en wake engine (zero PyTorch!).")
     except Exception:
         model = None
 
     if model is None:
-        import torch
-        import whisper
-
         try:
-            torch.set_num_threads(min(2, os.cpu_count() or 2))
+            import torch
+            import whisper
+
+            try:
+                torch.set_num_threads(1)
+            except Exception:
+                pass
+            model = whisper.load_model("tiny.en")
+            logger.info("Loaded lightweight openai-whisper tiny.en wake engine (1 thread).")
         except Exception:
-            pass
-        model = whisper.load_model("base")
-        logger.info("Loaded fallback openai-whisper base wake engine.")
+            logger.error("No offline wake model installed. Install faster-whisper (`./install.sh`).")
+            return
 
     logger.info("Wake daemon ready. Say 'Hello Liny' or 'Hey Linux' anytime!")
 
+    empty_streak = 0
     try:
         while not (stop_event and stop_event.is_set()):
             if is_gui_busy():
@@ -517,8 +560,10 @@ def run_wake_daemon(stop_event: threading.Event | None = None) -> None:
             try:
                 audio = _capture_short_wake_clip(stop_event=stop_event)
                 if audio is None or audio.size == 0:
-                    time.sleep(0.10)
+                    empty_streak = min(empty_streak + 1, 10)
+                    time.sleep(min(2.0, 0.15 * empty_streak))
                     continue
+                empty_streak = 0
                 heard = _decode_wake_clip(model, audio)
                 if not heard:
                     continue
@@ -534,7 +579,7 @@ def run_wake_daemon(stop_event: threading.Event | None = None) -> None:
                 break
             except Exception:
                 logger.exception("Wake daemon iteration error")
-                time.sleep(1.0)
+                time.sleep(1.5)
     finally:
         try:
             Path(DAEMON_PID_PATH).unlink(missing_ok=True)

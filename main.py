@@ -1198,7 +1198,11 @@ def _preferred_local_whisper_size() -> str:
 
 
 def warm_up_pipeline_async() -> None:
-    """Pre-load the AI classifier and fast offline STT engines in the background so the first click is instant."""
+    """
+    Pre-load only the lightweight AI classifier (~15 MB) and already-cached fast CTranslate2
+    engines in the background so startup is instant and NEVER freezes low-RAM/2-core PCs
+    with a surprise PyTorch/Whisper download.
+    """
     def _warm() -> None:
         try:
             from ai.intent_classifier import get_model as get_ai_model
@@ -1208,14 +1212,7 @@ def warm_up_pipeline_async() -> None:
         try:
             from execution.fast_stt import warm_up_fast_stt
 
-            if warm_up_fast_stt():
-                return
-        except Exception:
-            pass
-        try:
-            if importlib.util.find_spec("whisper") is not None:
-                from speech.stt_whisper import get_model as get_whisper_model
-                get_whisper_model(_preferred_local_whisper_size())
+            warm_up_fast_stt()
         except Exception:
             pass
 
@@ -1223,9 +1220,10 @@ def warm_up_pipeline_async() -> None:
 
 
 def is_voice_ready() -> bool:
-    """Return True if local fast STT or Whisper plus Linux/WSL audio capture is available."""
+    """Return True if any speech recognizer (HD online, fast CTranslate2, ONNX, or Whisper) + mic capture is ready."""
     has_stt = (
-        importlib.util.find_spec("faster_whisper") is not None
+        importlib.util.find_spec("speech_recognition") is not None
+        or importlib.util.find_spec("faster_whisper") is not None
         or importlib.util.find_spec("onnxruntime") is not None
         or importlib.util.find_spec("whisper") is not None
     )
@@ -1366,16 +1364,80 @@ def capture_frames_with_meter(
 
 
 def _pick_linux_input_device():
-    """Prefer PulseAudio ('pulse') on desktop Linux, otherwise fall back to PortAudio default."""
+    """Prefer PipeWire/PulseAudio ('pipewire' / 'pulse' / 'default') on Linux, else PortAudio default."""
     try:
         import sounddevice as sd
 
-        for idx, dev in enumerate(sd.query_devices()):
-            if dev.get("max_input_channels", 0) > 0 and str(dev.get("name", "")).strip().lower() == "pulse":
-                return idx
+        devices = list(sd.query_devices())
+        for preferred_name in ("pipewire", "pulse", "default"):
+            for idx, dev in enumerate(devices):
+                if dev.get("max_input_channels", 0) > 0 and str(dev.get("name", "")).strip().lower() == preferred_name:
+                    return idx
     except Exception:
         pass
     return None
+
+
+def _build_input_stream_attempts(preferred_dev=None) -> list[tuple[object, int, int, int]]:
+    """
+    Build universal (device, samplerate, blocksize, channels) attempts across ANY Linux/PC mic:
+    supports 48 kHz (best on VMware/PulseAudio), native device sample rate (e.g. 44.1 kHz laptops/USB),
+    16 kHz direct, plus stereo-to-mono fallback for stereo-only headsets/USB mics.
+    """
+    attempts: list[tuple[object, int, int, int]] = []
+    seen: set[tuple[object, int, int]] = set()
+
+    def _add(dev, sr: int, ch: int = 1) -> None:
+        if sr <= 0 or ch <= 0:
+            return
+        key = (dev, int(sr), int(ch))
+        if key in seen:
+            return
+        seen.add(key)
+        block = max(160, int(round(sr * 0.03)))  # 30 ms frame
+        attempts.append((dev, int(sr), block, int(ch)))
+
+    dev_candidates = [preferred_dev, None] if preferred_dev is not None else [None]
+    for dev in dev_candidates:
+        native_sr = 0
+        max_ch = 1
+        try:
+            import sounddevice as sd
+
+            info = sd.query_devices(dev, "input") if dev is not None else sd.query_devices(kind="input")
+            native_sr = int(round(float(info.get("default_samplerate") or 0)))
+            max_ch = int(info.get("max_input_channels") or 1)
+        except Exception:
+            pass
+
+        for sr in (48000, native_sr, 44100, 16000):
+            _add(dev, sr, 1)
+        if max_ch >= 2:
+            for sr in (48000, native_sr, 44100):
+                _add(dev, sr, 2)
+
+    return attempts
+
+
+def _resample_to_16k_int16(frame, src_sr: int):
+    """Convert any mono int16 audio frame at src_sr (48k/44.1k/32k/16k/etc.) cleanly to 16 kHz int16."""
+    import numpy as np
+
+    arr = np.asarray(frame, dtype=np.int16).reshape(-1)
+    if arr.size == 0 or src_sr == 16000 or src_sr <= 0:
+        return arr
+    if src_sr == 48000:
+        return _decimate_48k_to_16k_int16(arr)
+
+    x = arr.astype(np.float32)
+    # Mild low-pass smoothing before downsampling when src_sr > 24 kHz to suppress aliasing
+    if src_sr >= 24000 and x.size >= 5:
+        kernel = np.array([1.0, 2.0, 3.0, 2.0, 1.0], dtype=np.float32) / 9.0
+        x = np.convolve(x, kernel, mode="same")
+    out_n = max(1, int(round(x.size * (16000.0 / float(src_sr)))))
+    src_idx = np.linspace(0.0, float(x.size - 1), num=out_n, dtype=np.float32)
+    resampled = np.interp(src_idx, np.arange(x.size, dtype=np.float32), x)
+    return np.clip(resampled, -32767.0, 32767.0).astype(np.int16)
 
 
 _AR_BILINGUAL_PROMPT = "كلام مصري مع إنجليزي: open file, write hello, search YouTube, Linux."
@@ -1383,11 +1445,11 @@ _AR_BILINGUAL_PROMPT = "كلام مصري مع إنجليزي: open file, write 
 
 def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
     """
-    Ultra-fast 100% offline bilingual speech transcription supporting:
-    - 'en'   : faster-whisper base.en float32 (~1.1s vs 6.8s PyTorch)
-    - 'ar'   : Egyptian Arabic Wav2Vec2-XLSR-53 ONNX CTC (~0.8s vs 14.3s PyTorch, zero hallucinations!)
-    - 'auto' : confidence-gated base.en -> instant Egyptian ONNX fallback (~1.1-1.9s)
-    Falls back seamlessly to openai-whisper if optional cached fast engines are unavailable.
+    Ultra-fast bilingual speech transcription supporting:
+    - Online HD Bilingual ('ar-EG' / 'en-US' / parallel 'auto', ~0.5-1.3s, <5 MB RAM)
+    - Offline CTranslate2 faster-whisper ('base.en' / 'tiny.en', zero PyTorch!)
+    - Offline Egyptian Wav2Vec2 ONNX CTC
+    - Optional fallback to openai-whisper (with gentle CPU thread cap so UI never freezes).
     """
     import numpy as np
     from speech.stt_whisper import clean_text, get_model, transcribe_audio
@@ -1419,6 +1481,13 @@ def _transcribe_multilingual(audio, language_mode: str = "auto") -> str:
 
     try:
         import whisper
+
+        try:
+            import torch
+
+            torch.set_num_threads(max(1, min(2, (os.cpu_count() or 2) // 2)))
+        except Exception:
+            pass
 
         model = get_model(model_size)
         mel = whisper.log_mel_spectrogram(whisper.pad_or_trim(arr)).to(model.device)
@@ -1496,15 +1565,23 @@ def _listen_linux_with_meter(
     stop_event: threading.Event | None = None,
     language_mode: str = "auto",
 ) -> str:
-    """Capture clean native 48 kHz mono audio (anti-aliased to 16 kHz) with live meter, then transcribe."""
+    """Capture clean native mono/stereo audio (resampled off-callback to 16 kHz) with live meter, then transcribe."""
     import sounddevice as sd
 
-    frame_queue: queue.Queue = queue.Queue()
-    decimate_3x = False
+    # Bounded queue keeps PortAudio's real-time C callback lock-free and prevents memory growth / deadlocks
+    frame_queue: queue.Queue = queue.Queue(maxsize=120)
+    active_sr = 16000
 
     def _audio_cb(indata, _frames, _time_info, _status) -> None:
         mono = indata[:, 0].copy() if indata.ndim > 1 else indata.copy()
-        frame_queue.put(_decimate_48k_to_16k_int16(mono) if decimate_3x else mono)
+        try:
+            frame_queue.put_nowait(mono)
+        except queue.Full:
+            try:
+                frame_queue.get_nowait()
+                frame_queue.put_nowait(mono)
+            except Exception:
+                pass
 
     def _frame_iter():
         empty_ticks = 0
@@ -1512,9 +1589,9 @@ def _listen_linux_with_meter(
             if stop_event is not None and stop_event.is_set():
                 break
             try:
-                frame = frame_queue.get(timeout=0.15)
+                raw_frame = frame_queue.get(timeout=0.15)
                 empty_ticks = 0
-                yield frame
+                yield _resample_to_16k_int16(raw_frame, active_sr)
             except queue.Empty:
                 empty_ticks += 1
                 if empty_ticks >= 30:  # 4.5s with zero audio callbacks -> abort safely
@@ -1528,22 +1605,23 @@ def _listen_linux_with_meter(
             pass
 
     preferred = _pick_linux_input_device()
-    # Prefer native 48 kHz (2.3x lower noise floor on VMware PulseAudio!) with clean 16 kHz fallback
-    attempts: list[tuple[object, int, int, bool]] = []
-    for dev in ([preferred, None] if preferred is not None else [None]):
-        attempts.append((dev, 48000, 1440, True))
-        attempts.append((dev, 16000, 480, False))
+    attempts = _build_input_stream_attempts(preferred)
 
     audio = None
     last_err: Exception | None = None
 
-    for dev, sr, block, use_dec in attempts:
-        decimate_3x = use_dec
+    for dev, sr, block, ch in attempts:
+        active_sr = sr
+        while not frame_queue.empty():
+            try:
+                frame_queue.get_nowait()
+            except queue.Empty:
+                break
         try:
             with sd.InputStream(
                 device=dev,
                 samplerate=sr,
-                channels=1,
+                channels=ch,
                 dtype="int16",
                 blocksize=block,
                 callback=_audio_cb,
@@ -1721,6 +1799,49 @@ def run_gui(
     )
 
 
+def run_system_doctor() -> dict:
+    """Inspect OS, CPU, audio input, STT engines, TTS players, and PyQt5 readiness on any machine."""
+    import platform
+
+    from execution.fast_stt import _cpu_threads, preferred_compute_type
+    from execution.voice_reply import active_voice_provider
+
+    report: dict = {
+        "os": f"{platform.system()} {platform.release()}",
+        "python": platform.python_version(),
+        "cpu_cores": os.cpu_count() or 1,
+        "stt_threads": _cpu_threads(3),
+        "compute_type": preferred_compute_type(),
+        "display": os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or "(none/headless)",
+        "packages": {
+            "PyQt5": importlib.util.find_spec("PyQt5") is not None,
+            "sounddevice": _linux_sounddevice_ok(),
+            "SpeechRecognition": importlib.util.find_spec("speech_recognition") is not None,
+            "faster_whisper": importlib.util.find_spec("faster_whisper") is not None,
+            "openai_whisper": importlib.util.find_spec("whisper") is not None,
+            "edge_tts": importlib.util.find_spec("edge_tts") is not None,
+            "scikit_learn": importlib.util.find_spec("sklearn") is not None,
+        },
+        "voice_ready": is_voice_ready(),
+        "tts_provider": active_voice_provider(),
+        "audio_players": [b for b in ("ffplay", "mpg123", "cvlc", "gst-play-1.0", "espeak-ng", "spd-say") if shutil.which(b)],
+        "mic_device": None,
+    }
+    try:
+        import sounddevice as sd
+
+        idx = _pick_linux_input_device()
+        info = sd.query_devices(idx, "input") if idx is not None else sd.query_devices(kind="input")
+        report["mic_device"] = {
+            "name": info.get("name"),
+            "default_samplerate": int(round(float(info.get("default_samplerate") or 0))),
+            "max_input_channels": int(info.get("max_input_channels") or 0),
+        }
+    except Exception as exc:
+        report["mic_device"] = {"error": str(exc)}
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Voice-Controlled Linux System")
     parser.add_argument("--text", help="run one typed command instead of using the microphone")
@@ -1736,7 +1857,21 @@ def main() -> None:
     parser.add_argument("--voice-id", help="optional ElevenLabs voice ID to pair with --set-elevenlabs-key")
     parser.add_argument("--auto-listen", action="store_true", help="launch GUI and start listening immediately")
     parser.add_argument("--auto-command", help="launch GUI and run this command immediately")
+    parser.add_argument("--doctor", action="store_true", help="print hardware, audio, STT, TTS, and GUI compatibility diagnostics")
+    parser.add_argument("--download-models", action="store_true", help="pre-download lightweight offline fast-STT models once")
     args = parser.parse_args()
+
+    if args.doctor:
+        print(json.dumps(run_system_doctor(), indent=2))
+        return
+
+    if args.download_models:
+        from execution.fast_stt import download_fast_models
+
+        print("Pre-downloading lightweight offline CTranslate2 models (tiny.en + base.en)...")
+        res = download_fast_models(include_base=True)
+        print(json.dumps(res, indent=2))
+        return
 
     if args.set_elevenlabs_key:
         from execution.voice_reply import DEFAULT_ELEVENLABS_VOICE_ID, save_elevenlabs_config

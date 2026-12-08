@@ -600,8 +600,8 @@ def _build_qt_classes():
             ]
 
             self._timer = QTimer(self)
+            self._timer.setInterval(33)
             self._timer.timeout.connect(self._smooth_step)
-            self._timer.start(28)
 
         def set_theme(self, theme: dict[str, str]) -> None:
             self._theme = theme
@@ -609,14 +609,21 @@ def _build_qt_classes():
 
         def set_listening(self, active: bool) -> None:
             self._listening = active
-            if not active:
+            if active:
+                if not self._timer.isActive():
+                    self._timer.start()
+            else:
                 for _ in range(self._half):
                     self._history.appendleft(0.0)
+                if any(v > 0.0 for v in self._displayed) and not self._timer.isActive():
+                    self._timer.start()
             self.update()
 
         def set_level(self, level: float) -> None:
             clamped = max(0.0, min(1.0, float(level)))
             self._history.appendleft(clamped)
+            if self._listening and not self._timer.isActive():
+                self._timer.start()
 
         def current_peak(self) -> float:
             return max(self._displayed) if self._displayed else 0.0
@@ -638,6 +645,8 @@ def _build_qt_classes():
                 self._displayed[i] = nxt
             if changed:
                 self.update()
+            elif not self._listening:
+                self._timer.stop()
 
         def paintEvent(self, _event: Any) -> None:
             p = QPainter(self)
@@ -1673,11 +1682,11 @@ def _build_qt_classes():
                 self._is_listening = False
                 self.voice_meter.set_listening(False)
                 self.start_btn.setEnabled(False)
-                self.start_btn.setText("Transcribing...")
-                self.mic_hint_lbl.setText("Transcribing your voice offline with Whisper...")
-                self.result_box.setPlainText("Transcribing audio offline...")
+                self.start_btn.setText("Recognizing...")
+                self.mic_hint_lbl.setText("Recognizing your speech...")
+                self.result_box.setPlainText("Recognizing speech...")
                 self._set_status("transcribing")
-                self._style_stage(self.stage_voice, "1. Whisper...", "active")
+                self._style_stage(self.stage_voice, "1. STT...", "active")
                 self._style_start_button()
             elif stage == "processing":
                 self._is_listening = False
@@ -1801,7 +1810,21 @@ def _build_qt_classes():
             sample = dict(DEMO_SCENARIOS[self._demo_index % len(DEMO_SCENARIOS)])
             sample["entities"] = dict(sample.get("entities") or {})
             self._demo_index += 1
-            self.render(sample, run_executor=(sample.get("status") == "pending"))
+            if sample.get("status") != "pending":
+                self.render(sample, run_executor=False)
+                return
+            self._set_busy(True, listening=False)
+            self.text_lbl.setText(str(sample.get("text") or ""))
+            self.result_box.setPlainText("Running demo command...")
+
+            def worker() -> None:
+                try:
+                    res = execute(sample)
+                except Exception as exc:
+                    res = {**sample, "status": "failed", "error_message": str(exc)}
+                self._signals.result_ready.emit(res, False)
+
+            threading.Thread(target=worker, daemon=True).start()
 
         def _on_async_result(self, data: dict[str, Any], run_exec: bool) -> None:
             self._stop_event = None
@@ -1915,8 +1938,20 @@ def _build_qt_classes():
 
         def on_confirm(self, data: dict[str, Any]) -> dict[str, Any]:
             confirmed_cmd, simulated = build_confirmed_command(data, safe_power_mode=self.safe_power_mode)
-            result = confirmed_cmd if simulated else execute(confirmed_cmd)
-            return self.render(result, run_executor=False, record_history=True)
+            if simulated:
+                return self.render(confirmed_cmd, run_executor=False, record_history=True)
+            self._set_busy(True, listening=False)
+            self.result_box.setPlainText("Executing confirmed action...")
+
+            def worker() -> None:
+                try:
+                    res = execute(confirmed_cmd)
+                except Exception as exc:
+                    res = {**confirmed_cmd, "status": "failed", "error_message": str(exc)}
+                self._signals.result_ready.emit(res, False)
+
+            threading.Thread(target=worker, daemon=True).start()
+            return confirmed_cmd
 
         def _on_wake_ipc(self, msg: dict[str, Any]) -> None:
             """Handle 'Hello Liny' wake signal from background daemon: bring window to front & act."""
@@ -1930,6 +1965,18 @@ def _build_qt_classes():
                 self.start_listening()
 
         def closeEvent(self, event: Any) -> None:
+            try:
+                self.voice_meter._timer.stop()
+            except Exception:
+                pass
+            if self._stop_event is not None:
+                self._stop_event.set()
+            try:
+                from execution.voice_reply import stop_human_reply
+
+                stop_human_reply()
+            except Exception:
+                pass
             if self._enable_ipc:
                 try:
                     from execution.wake_daemon import cleanup_gui_ipc

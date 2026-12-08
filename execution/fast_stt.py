@@ -31,8 +31,35 @@ _EGY_META: dict[str, Any] | None = None
 _SPECIAL_TOKENS = frozenset({"[PAD]", "[UNK]", "<s>", "</s>", "<pad>", "<unk>"})
 
 
-def _cpu_threads(max_threads: int = 4) -> int:
-    return min(max_threads, max(1, os.cpu_count() or 2))
+def _cpu_threads(max_threads: int = 3) -> int:
+    """Keep at least 1 CPU core free for the OS Desktop & PyQt5 UI so machines never freeze."""
+    env_t = str(os.environ.get("VOICE_CPU_THREADS") or "").strip()
+    if env_t.isdigit() and int(env_t) >= 1:
+        return int(env_t)
+    cores = os.cpu_count() or 2
+    if cores <= 2:
+        return 1
+    return min(max_threads, max(1, cores - 1))
+
+
+def preferred_compute_type() -> str:
+    """
+    Pick the fastest low-RAM CTranslate2 compute type for this CPU:
+    - Honors VOICE_COMPUTE_TYPE env override ('int8' or 'float32').
+    - Uses 'float32' on AMD CPUs without AVX-512 VNNI (where CTranslate2 int8 is 4-8x slower).
+    - Uses 'int8' everywhere else (Intel, ARM, low-RAM laptops/VMs — 2-3x less RAM).
+    """
+    override = str(os.environ.get("VOICE_COMPUTE_TYPE") or "").strip().lower()
+    if override in ("int8", "float32", "int8_float32"):
+        return override
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as fh:
+            info = fh.read(16384).lower()
+        if ("authenticamd" in info or "amd " in info) and "avx512_vnni" not in info:
+            return "float32"
+    except OSError:
+        pass
+    return "int8"
 
 
 def _to_float32_16k(audio: Any):
@@ -44,8 +71,8 @@ def _to_float32_16k(audio: Any):
     return arr.astype(np.float32)
 
 
-def get_fast_en_model():
-    """Load cached faster-whisper base.en in float32 (fastest on AVX2/FMA CPUs without VNNI)."""
+def get_fast_en_model(allow_download: bool = False):
+    """Load cached faster-whisper base.en (or tiny.en fallback) without blocking on startup."""
     global _EN_MODEL
     if _EN_MODEL is not None:
         return _EN_MODEL
@@ -55,19 +82,35 @@ def get_fast_en_model():
         try:
             from faster_whisper import WhisperModel
 
-            _EN_MODEL = WhisperModel(
-                "base.en",
-                device="cpu",
-                compute_type="float32",
-                cpu_threads=_cpu_threads(4),
-                local_files_only=True,
-            )
-            return _EN_MODEL
+            ctype = preferred_compute_type()
+            threads = _cpu_threads(3)
+            for name in ("base.en", "tiny.en"):
+                try:
+                    _EN_MODEL = WhisperModel(
+                        name,
+                        device="cpu",
+                        compute_type=ctype,
+                        cpu_threads=threads,
+                        local_files_only=True,
+                    )
+                    return _EN_MODEL
+                except Exception:
+                    continue
+            if allow_download and not _offline_only_enabled():
+                _EN_MODEL = WhisperModel(
+                    "base.en",
+                    device="cpu",
+                    compute_type=ctype,
+                    cpu_threads=threads,
+                    local_files_only=False,
+                )
+                return _EN_MODEL
         except Exception:
             return None
+        return None
 
 
-def get_fast_wake_model():
+def get_fast_wake_model(allow_download: bool = False):
     """Load cached faster-whisper tiny.en (~72MB, ~0.55s decode) for hands-free wake daemon."""
     global _WAKE_MODEL
     if _WAKE_MODEL is not None:
@@ -78,21 +121,51 @@ def get_fast_wake_model():
         try:
             from faster_whisper import WhisperModel
 
+            ctype = preferred_compute_type()
+            threads = _cpu_threads(2)
             for name in ("tiny.en", "base.en"):
                 try:
                     _WAKE_MODEL = WhisperModel(
                         name,
                         device="cpu",
-                        compute_type="float32",
-                        cpu_threads=_cpu_threads(3),
+                        compute_type=ctype,
+                        cpu_threads=threads,
                         local_files_only=True,
                     )
                     return _WAKE_MODEL
                 except Exception:
                     continue
+            if allow_download and not _offline_only_enabled():
+                _WAKE_MODEL = WhisperModel(
+                    "tiny.en",
+                    device="cpu",
+                    compute_type=ctype,
+                    cpu_threads=threads,
+                    local_files_only=False,
+                )
+                return _WAKE_MODEL
         except Exception:
             pass
         return None
+
+
+def download_fast_models(include_base: bool = True) -> dict[str, bool]:
+    """Pre-download lightweight CTranslate2 models once (used by install.sh so first launch is instant)."""
+    results: dict[str, bool] = {"tiny.en": False, "base.en": False}
+    try:
+        from faster_whisper import WhisperModel
+    except Exception:
+        return results
+    ctype = preferred_compute_type()
+    threads = _cpu_threads(2)
+    targets = ("tiny.en", "base.en") if include_base else ("tiny.en",)
+    for name in targets:
+        try:
+            WhisperModel(name, device="cpu", compute_type=ctype, cpu_threads=threads, local_files_only=False)
+            results[name] = True
+        except Exception:
+            results[name] = False
+    return results
 
 
 def get_egyptian_onnx_engine():
@@ -380,12 +453,20 @@ def transcribe_hd_bilingual(audio: Any, language_mode: str = "auto") -> str | No
         txt, _, alts = _recognize_google_once(sr_audio, "en-US")
         return _pick_best_alternative(alts, txt) if txt else None
 
-    # 'auto' mode: run ar-EG and en-US in parallel (~1.0s total!)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_ar = pool.submit(_recognize_google_once, sr_audio, "ar-EG")
-        f_en = pool.submit(_recognize_google_once, sr_audio, "en-US")
-        ar_txt, ar_conf, ar_alts = f_ar.result()
-        en_txt, en_conf, en_alts = f_en.result()
+    # 'auto' mode: run ar-EG and en-US in parallel (~1.0s total!) with strict non-hanging timeout
+    pool = ThreadPoolExecutor(max_workers=2)
+    f_ar = pool.submit(_recognize_google_once, sr_audio, "ar-EG")
+    f_en = pool.submit(_recognize_google_once, sr_audio, "en-US")
+    try:
+        ar_txt, ar_conf, ar_alts = f_ar.result(timeout=5.2)
+    except Exception:
+        ar_txt, ar_conf, ar_alts = "", 0.0, []
+    try:
+        en_txt, en_conf, en_alts = f_en.result(timeout=5.2)
+    except Exception:
+        en_txt, en_conf, en_alts = "", 0.0, []
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     return select_auto_bilingual_transcript(ar_txt, ar_conf, ar_alts, en_txt, en_conf, en_alts)
 
@@ -393,12 +474,14 @@ def transcribe_hd_bilingual(audio: Any, language_mode: str = "auto") -> str | No
 def transcribe_fast_multilingual(audio: Any, language_mode: str = "auto") -> str | None:
     """
     Route speech to the highest-accuracy engine with automatic 100% offline fallback:
-    1. HD Bilingual Recognition ('ar-EG' / 'en-US' / parallel 'auto') when online (~0.5-1.3s, 98%+ accuracy).
+    1. HD Bilingual Recognition ('ar-EG' / 'en-US' / parallel 'auto') when online (~0.5-1.3s, <5MB RAM).
     2. Automatic 100% offline fallback:
-       - 'en' -> faster-whisper base.en float32 (~1.1s)
-       - 'ar' / 'auto' -> returns None so main.py falls back to local cached openai-whisper small
-         (better open-vocabulary Arabic than raw CTC-only ONNX when offline).
+       - 'en' -> faster-whisper base.en / tiny.en (zero PyTorch!)
+       - 'ar' -> cached Egyptian ONNX if available, else returns None for optional openai-whisper
+       - 'auto' -> tries cached faster-whisper if openai-whisper isn't installed so lightweight
+         machines NEVER freeze or fail offline.
     """
+    import importlib.util
     from speech.stt_whisper import clean_text
 
     mode = str(language_mode or "auto").strip().lower()
@@ -411,10 +494,24 @@ def transcribe_fast_multilingual(audio: Any, language_mode: str = "auto") -> str
         has_ar = any("\u0600" <= ch <= "\u06FF" for ch in hd_txt)
         return hd_txt if has_ar else clean_text(hd_txt)
 
-    # 2. Offline fallback: fast base.en for explicit English mode
+    # 2. Offline fallback: fast CTranslate2 base.en / tiny.en for explicit English mode
     if mode == "en":
         txt, _, _ = transcribe_fast_en(audio)
         return clean_text(txt) if txt is not None else None
 
-    # For offline Arabic / Auto, let main.py use cached local Whisper 'small' with bilingual prompt
+    # 3. For offline Arabic / Auto on lightweight installs (no PyTorch whisper installed),
+    #    use cached Egyptian ONNX or fast CTranslate2 so the app stays snappy on every PC!
+    has_pytorch_whisper = importlib.util.find_spec("whisper") is not None
+    if mode == "ar" and not has_pytorch_whisper:
+        ar_txt = transcribe_egyptian_onnx(audio)
+        return ar_txt if ar_txt is not None else ""
+
+    if mode == "auto" and not has_pytorch_whisper:
+        txt, _, _ = transcribe_fast_en(audio)
+        if txt is not None:
+            return clean_text(txt)
+        ar_txt = transcribe_egyptian_onnx(audio)
+        return ar_txt if ar_txt is not None else ""
+
+    # When optional openai-whisper IS installed, let main.py fall back to cached local Whisper
     return None

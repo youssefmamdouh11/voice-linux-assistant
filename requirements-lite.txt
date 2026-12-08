@@ -1,0 +1,11 @@
+# Lightweight, Fast, Low-RAM Requirements (Recommended for Any PC / Laptop / VM)
+# Avoids the 2.5 GB PyTorch/CUDA wheel while keeping full Bilingual Voice,
+# Offline CTranslate2 STT, AI Intent Classifier, 6-Layer Security, PyQt5 GUI, and Dynamic Island.
+PyQt5
+sounddevice
+numpy
+scikit-learn
+faster-whisper
+SpeechRecognition
+edge-tts
+pytest

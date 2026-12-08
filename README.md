@@ -6,27 +6,51 @@ A bilingual (**English & Egyptian Arabic**) voice-controlled assistant for **Ubu
 microphone -> Bilingual STT (Auto/EN/Ar + Offline Whisper) -> AI / Egyptian NLP -> 6-Layer OS Security -> Safe Executor -> GUI / Dynamic Island + Human Voice Reply
 ```
 
-## 1. Install (Ubuntu 22.04 LTS)
+## 1. Quick Install (Recommended — Fast & Low-RAM on Any PC / Laptop / VM)
+
+Works out of the box on **Ubuntu 20.04 / 22.04 / 24.04**, **Linux Mint**, **Pop!_OS**, **Debian**, and **Kali** (and avoids downloading the 2.5 GB PyTorch/CUDA wheel):
+
+```bash
+git clone https://github.com/youssefmamdouh11/voice-linux-assistant.git
+cd voice-linux-assistant
+chmod +x install.sh run.sh && ./install.sh
+```
+
+Then launch anytime with:
+
+```bash
+./run.sh            # Modern PyQt5 Desktop GUI (Dark / Light mode)
+./run.sh --island   # Always-on 'Hey Liny' Siri-style Dynamic Island
+./run.sh --doctor   # Check microphone, CPU, audio backend, and engines
+```
+
+<details>
+<summary>Manual install / Optional legacy PyTorch Whisper install</summary>
 
 ```bash
 sudo apt update
-sudo apt install -y python3-venv python3-pip python3-tk libportaudio2 ffmpeg gnome-screenshot pulseaudio-utils espeak-ng
-git clone https://github.com/youssefmamdouh11/voice-linux-assistant.git
-cd voice-linux-assistant
+sudo apt install -y python3-venv python3-pip libportaudio2 ffmpeg pulseaudio-utils espeak-ng libxcb-xinerama0
 python3 -m venv venv && source venv/bin/activate
 pip install --upgrade pip
-pip install -r requirements.txt
-pip install PyQt5 faster-whisper SpeechRecognition edge-tts
+pip install -r requirements-lite.txt      # Fast & low-RAM (~180 MB RAM)
+python main.py --download-models          # Pre-cache offline tiny.en + base.en once
+# Optional: pip install -r requirements.txt  (only if you specifically need legacy PyTorch openai-whisper)
 ```
+</details>
 
-> Whisper / CTranslate2 models download automatically once on first run (`tiny.en`, `base.en`, `small`). Set `VOICE_OFFLINE_ONLY=1` to force 100% offline local STT at any time.
+> **Environment tuning (optional):**
+> - `VOICE_OFFLINE_ONLY=1` — forces 100% offline local STT & TTS (zero network calls).
+> - `VOICE_COMPUTE_TYPE=int8` (or `float32`) — overrides automatic CPU optimization (auto-detects `int8` vs `float32` per CPU).
+> - `VOICE_CPU_THREADS=2` — overrides CPU thread limit (by default leaves at least 1 core free so your desktop never freezes).
 
 ## 2. Run
 
 | Command | What it does |
 |---|---|
-| `python main.py` | Opens the PyQt5 Desktop GUI (`Start Listening`, `Auto / EN / Ar` switcher, live 21-bar voice visualizer, `Guide` + `Security Audit`, `History`, `Voice Reply`, `Safe Power`, Dark/Light theme). |
-| `python main.py --island` | Runs the always-on Siri-style **Dynamic Island** overlay (listens passively for **"Hey Liny" / "Hello Liny" / "Hey Linux"**; auto-retries up to 3× on unrecognized speech). |
+| `./run.sh` (or `python main.py`) | Opens the PyQt5 Desktop GUI (`Start Listening`, `Auto / EN / Ar` switcher, live 21-bar voice visualizer, `Guide` + `Security Audit`, `History`, `Voice Reply`, `Safe Power`, Dark/Light theme). |
+| `./run.sh --island` | Runs the always-on Siri-style **Dynamic Island** overlay (listens passively for **"Hey Liny" / "Hello Liny" / "Hey Linux"**; auto-retries up to 3× on unrecognized speech). |
+| `./run.sh --doctor` | Prints instant JSON diagnostics for OS, CPU, mic sample rate, audio backend, STT engines, and TTS players. |
+| `./run.sh --download-models` | Pre-downloads lightweight offline CTranslate2 models (`tiny.en`, `base.en`) once so first launch is instant. |
 | `python main.py --wake-daemon` | Starts the background wake daemon (launches Dynamic Island automatically when a desktop `DISPLAY` is active; add `--classic-wake` to wake the full GUI instead). |
 | `python main.py --demo` | Opens the GUI and runs the first demo command automatically. |
 | `python main.py --text "open firefox"` | Runs one typed command in the terminal (supports English & Egyptian Arabic). |
